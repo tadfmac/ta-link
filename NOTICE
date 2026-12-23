@@ -1,0 +1,7 @@
+ta-link
+Copyright 2026 D.F.Mac. @TripArts Music
+
+This product includes software developed by D.F.Mac. @TripArts Music.
+
+The Ascon test vectors in core/test/test_ascon.c are taken from ascon-c
+(https://github.com/ascon/ascon-c), dedicated to the public domain under CC0 1.0.

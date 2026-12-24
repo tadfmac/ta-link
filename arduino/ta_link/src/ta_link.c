@@ -3,7 +3,7 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ta-link (working name) core. Implements specification 0.1.6 (draft-kodama-talink-00):
+ * ta-link (working name) core. Implements specification 0.1.8 (draft-kodama-talink-00):
  * frame format (4), reception (5), transmission and acknowledgement (6), duplicate detection and epoch (7),
  * timing (8), channel management (9), and SEC (10).
  * C99. No dynamic memory. All state is in static variables in this file (one radio per process).
@@ -234,12 +234,11 @@ static TL_FAST uint32_t rnd32(void)
 
 static TL_FAST size_t hdr_build(uint8_t *b, uint8_t type, uint8_t flags, uint16_t seq)
 {
-    b[0] = TL_MAGIC;
-    b[1] = TL_VERSION;
-    b[2] = type;
-    b[3] = flags;
-    put16(b + 4, S.cfg.net_id);
-    put16(b + 6, seq);
+    b[TL_OFF_VERSION] = TL_VERSION;
+    b[TL_OFF_TYPE] = type;
+    b[TL_OFF_FLAGS] = flags;
+    put16(b + TL_OFF_NET, S.cfg.net_id);
+    put16(b + TL_OFF_SEQ, seq);
     return TL_HDR_LEN;
 }
 
@@ -563,11 +562,11 @@ static void sec_derive(const sec_t *e, uint8_t sid, const uint8_t mac_i[6], cons
     wipe(x, sizeof x);
 }
 
-/* Nonce (spec 10.4): the header and the SEC field as sent (11 octets) with RT cleared, then 5 zero octets. */
+/* Nonce (spec 10.4): the header and the SEC field as sent (10 octets) with RT cleared, then 6 zero octets. */
 static TL_FAST void sec_nonce(uint8_t n[16], const uint8_t *f)
 {
     memcpy(n, f, TL_HDR_LEN + TL_SEC_FIELD_LEN);
-    n[3] &= (uint8_t)~TL_F_RT;
+    n[TL_OFF_FLAGS] &= (uint8_t)~TL_F_RT;
     memset(n + TL_HDR_LEN + TL_SEC_FIELD_LEN, 0, 16 - TL_HDR_LEN - TL_SEC_FIELD_LEN);
 }
 
@@ -613,7 +612,7 @@ static void sec_pre_clear(sec_t *e)
 static void sec_hs_send_init(sec_t *e)
 {
     uint8_t b[TL_HDR_LEN + 1 + 1 + 2 + 16];
-    size_t o = hdr_build(b, TL_T_CTRL, TL_F_EP, e->init_seq);
+    size_t o = hdr_build(b, TL_T_CTRL, 0, e->init_seq);
     b[o++] = S.ep;
     b[o++] = TL_CTRL_SEC_INIT;
     b[o++] = e->suite;
@@ -626,7 +625,7 @@ static void sec_hs_send_init(sec_t *e)
 static void sec_send_resp(sec_t *e)
 {
     uint8_t b[TL_HDR_LEN + 1 + 1 + 3 + 16 + 16];
-    size_t o = hdr_build(b, TL_T_CTRL, TL_F_EP, e->resp_seq);
+    size_t o = hdr_build(b, TL_T_CTRL, 0, e->resp_seq);
     b[o++] = S.ep;
     b[o++] = TL_CTRL_SEC_RESP;
     b[o++] = e->suite;
@@ -722,7 +721,7 @@ static void sec_on_resp(sec_t *e, const uint8_t *p, size_t n, uint64_t t)
     sec_pre_clear(e);
     /* SEC Fin, protected with the new session; repetitions are the same octets */
     uint32_t ctr = S.ctr++;
-    size_t o = sec_hdr(e->fin_buf, TL_T_CTRL, TL_F_EP, ctr, &e->cur);
+    size_t o = sec_hdr(e->fin_buf, TL_T_CTRL, 0, ctr, &e->cur);
     e->fin_buf[o++] = S.ep;
     e->fin_buf[o++] = TL_CTRL_SEC_FIN;
     e->fin_len = (uint8_t)sec_seal(e, &e->cur, NULL, e->fin_buf, 2);
@@ -778,14 +777,24 @@ static void sec_on_init(sec_t *e, const uint8_t src[6], const uint8_t *p, size_t
     timer_update();
 }
 
+/* Numbers of the current session used so far: the own DATA/CTRL counter (shared by all destinations) or the ACK
+ * counter, whichever is larger. The receiver compares counters as signed 32-bit values, so a session can be used
+ * for less than 2^31 numbers (spec 10.4). */
+#define SEC_CTR_REKEY 0x70000000u /* start a new session */
+#define SEC_CTR_LIMIT 0x7FFFFF00u /* do not send with the session any more */
+static TL_FAST uint32_t sec_used(const sec_t *e)
+{
+    uint32_t d = S.ctr - e->cur.ctr_start;
+    return d > e->cur.ack_tx ? d : e->cur.ack_tx;
+}
+
 /* Sends a protected ACK for the given sequence numbers with the current session. */
 static TL_FAST void sec_send_ack(sec_t *e, const uint16_t *seqs, uint8_t cnt, bool rt)
 {
-    if (!e->cur.valid) return;
-    uint8_t b[TL_HDR_LEN + TL_SEC_FIELD_LEN + 1 + 2 * 8 + TL_SEC_TAG_MAX];
+    if (!e->cur.valid || sec_used(e) >= SEC_CTR_LIMIT) return;
+    uint8_t b[TL_HDR_LEN + TL_SEC_FIELD_LEN + 2 * 8 + TL_SEC_TAG_MAX];
     uint32_t ctr = e->cur.ack_tx++;
     size_t o = sec_hdr(b, TL_T_ACK, rt ? TL_F_RT : 0, ctr, &e->cur);
-    b[o++] = cnt;
     for (uint8_t k = 0; k < cnt; k++, o += 2) put16(b + o, seqs[k]);
     size_t len = sec_seal(e, &e->cur, &e->pre_atx, b, o - TL_HDR_LEN - TL_SEC_FIELD_LEN);
     if (hal_tx(S.nodes[e->node].mac, b, len) == 0) S.st.tx_ack++;
@@ -799,13 +808,13 @@ static TL_FAST sec_t *sec_for_send(int ni, uint64_t t, tl_err_t *err)
     if (ni < 0) return NULL;
     sec_t *e = node_sec(&S.nodes[ni]);
     if (!e) return NULL;
-    if (!e->cur.valid) {
+    uint32_t used = sec_used(e);
+    if (!e->cur.valid || used >= SEC_CTR_LIMIT) {
         sec_hs_start(e, t, false);
         *err = TL_ERR_NOSESSION;
         return NULL;
     }
-    /* Start a new session well before the counter could return to a value used in this session */
-    if ((uint32_t)(S.ctr - e->cur.ctr_start) > 0xF0000000u) sec_hs_start(e, t, false);
+    if (used >= SEC_CTR_REKEY) sec_hs_start(e, t, false);
     return e;
 }
 
@@ -814,9 +823,9 @@ static void sec_ctrl_all(uint32_t ctr, const uint8_t *body, size_t blen, uint8_t
 {
     for (int i = 0; i < TL_SEC_MAX_PEERS; i++) {
         sec_t *e = &S.sec[i];
-        if (!e->used || !e->cur.valid) continue;
+        if (!e->used || !e->cur.valid || sec_used(e) >= SEC_CTR_LIMIT) continue;
         uint8_t b[TL_HDR_LEN + TL_SEC_FIELD_LEN + 1 + 4 + TL_SEC_TAG_MAX];
-        size_t o = sec_hdr(b, TL_T_CTRL, TL_F_EP, ctr, &e->cur);
+        size_t o = sec_hdr(b, TL_T_CTRL, 0, ctr, &e->cur);
         b[o++] = S.ep;
         memcpy(b + o, body, blen);
         o += blen;
@@ -857,6 +866,8 @@ static void sec_timer(uint64_t t)
             wipe(&e->pnew, sizeof e->pnew);
         }
         if (e->prev.valid && t >= e->prev_exp) wipe(&e->prev, sizeof e->prev);
+        /* Also for a peer that is not being sent to, and for ACKs */
+        if (e->cur.valid && sec_used(e) >= SEC_CTR_REKEY) sec_hs_start(e, t, false);
     }
 }
 #endif /* TL_SEC */
@@ -875,11 +886,12 @@ static TL_FAST void ack_tx(int ni, const uint8_t dst[6], const uint16_t *seqs, u
 #else
     (void)ni;
 #endif
-    uint8_t b[TL_HDR_LEN + 1 + 2 * 8];
-    hdr_build(b, TL_T_ACK, rt ? TL_F_RT : 0, 0);
-    b[TL_HDR_LEN] = cnt;
-    for (uint8_t k = 0; k < cnt; k++) put16(b + TL_HDR_LEN + 1 + 2 * k, seqs[k]);
-    if (hal_tx(dst, b, TL_HDR_LEN + 1 + 2u * cnt) == 0) S.st.tx_ack++;
+    /* The Sequence field carries the first acknowledged sequence number; the others follow the header. The number
+     * of sequence numbers is known from the frame length (spec 4.8.2). */
+    uint8_t b[TL_HDR_LEN + 2 * 7];
+    size_t o = hdr_build(b, TL_T_ACK, rt ? TL_F_RT : 0, seqs[0]);
+    for (uint8_t k = 1; k < cnt; k++, o += 2) put16(b + o, seqs[k]);
+    if (hal_tx(dst, b, o) == 0) S.st.tx_ack++;
     else S.st.tx_err++;
 }
 
@@ -951,7 +963,7 @@ static TL_FAST void ack_received(int ni, uint16_t seq, uint64_t t, bool ack_rt)
     for (int i = 0; i < TL_MAX_INFLIGHT; i++) {
         slot_t *s = &S.slots[i];
         if (!s->used || s->node != ni || s->seq != seq) continue;
-        if (!ack_rt && s->tries && !(s->body[3] & TL_F_HA)) rtt_sample(&S.nodes[ni], (uint32_t)(t - s->t_tx1));
+        if (!ack_rt && s->tries && !(s->body[TL_OFF_FLAGS] & TL_F_HA)) rtt_sample(&S.nodes[ni], (uint32_t)(t - s->t_tx1));
         if (s->hw_ok && s->tries == 1 && !ack_rt) e2e_sample(&S.nodes[ni], (uint32_t)(t - s->t_hw));
         slot_finish(s, TL_R_DELIVERED, t);
         peer_note(&S.nodes[ni], true, t);
@@ -1105,7 +1117,7 @@ static TL_FAST tl_err_t tl_send_in(const uint8_t *dst, const void *data, size_t 
 #endif
     uint32_t ctr = S.ctr++;
     uint16_t seq = (uint16_t)ctr;
-    uint8_t flags = (uint8_t)((want_ack ? TL_F_AR : 0) | (want_ts ? TL_F_TS : 0) | TL_F_EP);
+    uint8_t flags = (uint8_t)((want_ack ? TL_F_AR : 0) | (want_ts ? TL_F_TS : 0));
     int pa = -1;
     if (!want_ack) {
         if (!group && blen + 2 <= S.hal->max_body) pa = pa_take(node_find(to), t);
@@ -1185,7 +1197,7 @@ static TL_FAST tl_err_t tl_send_in(const uint8_t *dst, const void *data, size_t 
     }
     s->tries = 1;
     s->deferred = false;
-    s->t_timeout = t + ((s->body[3] & TL_F_HA) ? TL_HW_BACKSTOP_US : wait_us(n));
+    s->t_timeout = t + ((s->body[TL_OFF_FLAGS] & TL_F_HA) ? TL_HW_BACKSTOP_US : wait_us(n));
     /* Register the outstanding send before handing the frame to the HAL outside the lock, so that an early
      * T-ACK still matches. */
     s->used = true;
@@ -1280,12 +1292,12 @@ TL_FAST void tl_timer_fire(void)
         bool first = s->tries == 0;
         if (!first && t - s->t_last < 500) S.st.dbg_retry_early++;
         /* RT is outside the protection of protected frames, so the same octets are sent again (spec 10.4) */
-        if (!first) s->body[3] |= TL_F_RT;
+        if (!first) s->body[TL_OFF_FLAGS] |= TL_F_RT;
         s->tries++;
         s->deferred = false;
         s->t_last = t;
         if (first) s->t_tx1 = t;
-        s->t_timeout = t + ((s->body[3] & TL_F_HA) ? TL_HW_BACKSTOP_US : wait_us(n));
+        s->t_timeout = t + ((s->body[TL_OFF_FLAGS] & TL_F_HA) ? TL_HW_BACKSTOP_US : wait_us(n));
         if (hal_tx(n->mac, s->body, s->len) == 0) {
             if (first) S.st.tx_data++;
             else S.st.tx_retry++;
@@ -1323,8 +1335,8 @@ typedef struct {
 static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len, uint8_t flags, int8_t rssi,
                              uint64_t t_rx, bool to_me, const rx_sec_t *sx, rx_out_t *out)
 {
-    uint8_t type = b[2];
-    uint16_t seq = get16(b + 6);
+    uint8_t type = b[TL_OFF_TYPE];
+    uint16_t seq = get16(b + TL_OFF_SEQ);
     size_t o = TL_HDR_LEN;
     bool wide = sx && sx->sec;
     uint32_t dv = wide ? sx->ctr : seq;
@@ -1366,11 +1378,9 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
             if (ni >= 0) ack_received(ni, get16(b + o), t_rx, (flags & TL_F_RT) != 0);
             o += 2;
         }
-        if (flags & TL_F_EP) {
-            if (len < o + 1) { S.st.rx_drop_hdr++; break; }
-            if (ni >= 0) epoch_note(&S.nodes[ni], b[o], t_rx);
-            o += 1;
-        }
+        if (len < o + 1) { S.st.rx_drop_hdr++; break; }
+        if (ni >= 0) epoch_note(&S.nodes[ni], b[o], t_rx);
+        o += 1;
         if (ni >= 0) {
             node_t *n = &S.nodes[ni];
             n->last_seen_us = t_rx;
@@ -1397,24 +1407,24 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
     }
     case TL_T_ACK: {
         S.st.rx_ack++;
-        if (!to_me || len < o + 1) break;
+        if (!to_me) break;
+        /* The list is the rest of the frame: 2 octets each, at least one in a protected frame (spec 4.8.2) */
+        if (((len - o) & 1u) || (wide && len == o)) { S.st.rx_drop_hdr++; break; }
         int ni = node_find(src);
         if (ni < 0) { S.st.rx_ack_nonode++; break; }
         S.nodes[ni].last_seen_us = t_rx;
         rssi_note(&S.nodes[ni], rssi);
-        uint8_t cnt = b[o++];
-        for (uint8_t k = 0; k < cnt && len >= o + 2; k++, o += 2) ack_received(ni, get16(b + o), t_rx, (flags & TL_F_RT) != 0);
+        if (!wide) ack_received(ni, seq, t_rx, (flags & TL_F_RT) != 0); /* the first one is in the Sequence field */
+        for (; o < len; o += 2) ack_received(ni, get16(b + o), t_rx, (flags & TL_F_RT) != 0);
         timer_update();
         break;
     }
     case TL_T_CTRL: {
         S.st.rx_ctrl++;
         int ni = node_get(src, false);
-        if (flags & TL_F_EP) {
-            if (len < o + 1) { S.st.rx_drop_hdr++; break; }
-            if (ni >= 0) epoch_note(&S.nodes[ni], b[o], t_rx);
-            o += 1;
-        }
+        if (len < o + 1) { S.st.rx_drop_hdr++; break; }
+        if (ni >= 0) epoch_note(&S.nodes[ni], b[o], t_rx);
+        o += 1;
         if (len < o + 1) break;
         if (ni >= 0) rssi_note(&S.nodes[ni], rssi);
         if (b[o] == TL_CTRL_BUSY && len >= o + 3) {
@@ -1454,7 +1464,7 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
 /* Reception of a protected frame (spec 10.5). b is the frame as received (not modified). */
 static TL_FAST void sec_input(const uint8_t src[6], const uint8_t *b, size_t len, int8_t rssi, uint64_t t_rx)
 {
-    uint8_t type = b[2], flags = b[3];
+    uint8_t type = b[TL_OFF_TYPE], flags = b[TL_OFF_FLAGS];
     uint8_t pf[FRAME_MAX];
     rx_out_t out;
     memset(&out, 0, sizeof out);
@@ -1472,7 +1482,7 @@ static TL_FAST void sec_input(const uint8_t src[6], const uint8_t *b, size_t len
     }
     /* 1. Find the session by Session ID */
     uint8_t sid = b[TL_HDR_LEN];
-    uint32_t ctr = (uint32_t)get16(b + 6) | ((uint32_t)get16(b + TL_HDR_LEN + 1) << 16);
+    uint32_t ctr = (uint32_t)get16(b + TL_OFF_SEQ) | ((uint32_t)get16(b + TL_HDR_LEN + 1) << 16);
     sess_t *ss = NULL;
     int which = SS_NONE;
     if (e->cur.valid && e->cur.sid == sid) { ss = &e->cur; which = SS_CUR; }
@@ -1542,7 +1552,7 @@ static TL_FAST void sec_input(const uint8_t src[6], const uint8_t *b, size_t len
     if (type == TL_T_DATA && (flags & TL_F_AR) && !(flags & TL_F_HA)) {
         if (S.cfg.ack_after_recv) out.ack_after = true;
         else {
-            uint16_t one = get16(b + 6);
+            uint16_t one = get16(b + TL_OFF_SEQ);
             ack_tx(ni, src, &one, 1, (flags & TL_F_RT) != 0);
         }
     }
@@ -1555,21 +1565,21 @@ static TL_FAST void sec_input(const uint8_t src[6], const uint8_t *b, size_t len
     if (out.deliver && d_cb) d_cb(src, pf + out.off, plen - out.off, &out.info, d_user);
     if (out.ack_after) {
         lock();
-        uint16_t one = get16(b + 6);
+        uint16_t one = get16(b + TL_OFF_SEQ);
         int nj = node_find(src);
         if (nj >= 0) ack_tx(nj, src, &one, 1, (flags & TL_F_RT) != 0);
         unlock();
     }
 }
 
-/* Unprotected frame from a peer that requires protection (spec 5, check 10). Called with the lock held.
+/* Unprotected frame from a peer that requires protection (spec 5, check 9). Called with the lock held.
  * Returns true if the frame was handled here (and must not be processed further). */
 static bool sec_unprotected(int ni, const uint8_t src[6], const uint8_t *b, size_t len, uint8_t flags, bool to_me,
                             int8_t rssi, uint64_t t_rx, rx_out_t *out)
 {
     sec_t *e = node_sec(&S.nodes[ni]);
     if (!e) return false;
-    uint8_t type = b[2];
+    uint8_t type = b[TL_OFF_TYPE];
     if (type == TL_T_DATA && !to_me) {
         /* Group addressed DATA: delivered without duplicate detection, marked as not protected */
         size_t o = TL_HDR_LEN + ((flags & TL_F_TS) ? 4 : 0) + ((flags & TL_F_PA) ? 2 : 0) + 1;
@@ -1579,7 +1589,7 @@ static bool sec_unprotected(int ni, const uint8_t src[6], const uint8_t *b, size
             memset(&out->info, 0, sizeof out->info);
             out->info.rssi = rssi;
             out->info.t_rx_us = t_rx;
-            out->info.seq = get16(b + 6);
+            out->info.seq = get16(b + TL_OFF_SEQ);
             out->info.flags = flags;
             if (flags & TL_F_TS) { out->info.has_ts = true; out->info.ts_us = get32(b + TL_HDR_LEN); }
             out->deliver = true;
@@ -1607,20 +1617,20 @@ TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t 
     uint64_t pa = S.hal->now_us(S.hal->ctx);
 #endif
     /* Reception checks (spec 5). The wire version must match exactly; other versions are counted separately. */
-    if (len < TL_HDR_LEN || b[0] != TL_MAGIC) { S.st.rx_drop_hdr++; return; }
-    if (b[1] != TL_VERSION) { S.st.rx_drop_ver++; return; }
-    uint8_t type = b[2], flags = b[3];
+    if (len < TL_HDR_LEN) { S.st.rx_drop_hdr++; return; }
+    if (b[TL_OFF_VERSION] != TL_VERSION) { S.st.rx_drop_ver++; return; }
+    uint8_t type = b[TL_OFF_TYPE], flags = b[TL_OFF_FLAGS];
     if (type < TL_T_DATA || type > TL_T_CTRL) { S.st.rx_drop_hdr++; return; }
-    /* ACK frames carry no TS, PA, or EP; DATA and CTRL frames carry EP (spec 4.7) */
-    if (type == TL_T_ACK ? (flags & (TL_F_TS | TL_F_PA | TL_F_EP)) != 0 : !(flags & TL_F_EP)) { S.st.rx_drop_hdr++; return; }
-    uint16_t net = get16(b + 4);
+    /* ACK frames carry no optional fields (spec 4.7) */
+    if (type == TL_T_ACK && (flags & (TL_F_TS | TL_F_PA)) != 0) { S.st.rx_drop_hdr++; return; }
+    uint16_t net = get16(b + TL_OFF_NET);
     /* 0xFFFF ("any network") only for DATA; ACK and CTRL never cross networks (spec 4.5) */
     if (net != S.cfg.net_id && !(net == TL_NET_ANY && type == TL_T_DATA)) { S.st.rx_drop_net++; return; }
     bool to_me = memcmp(dst, S.mac, 6) == 0;
     if (!to_me && !is_bcast(dst)) { S.st.rx_drop_dst++; return; }
     if (flags & TL_F_SEC) {
 #if TL_SEC
-        /* Protected frames are individually addressed only (spec 5, checks 4 and 7) */
+        /* Protected frames are individually addressed only (spec 5, checks 3 and 6) */
         if (!to_me || net == TL_NET_ANY) { S.st.rx_drop_hdr++; return; }
         sec_input(src, b, len, rssi, t_rx);
 #else
@@ -1630,12 +1640,12 @@ TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t 
     }
     /* No acknowledgement for DATA with 0xFFFF (the ACK would carry the receiver's Network ID and not reach the sender) */
     if (net == TL_NET_ANY) flags = (uint8_t)(flags & ~(TL_F_AR | TL_F_HA));
-    uint16_t seq = get16(b + 6);
+    uint16_t seq = get16(b + TL_OFF_SEQ);
 
     rx_out_t out;
     memset(&out, 0, sizeof out);
 #if TL_SEC
-    /* If any peer requires protection, first check whether this sender is one of them (spec 5, check 10). */
+    /* If any peer requires protection, first check whether this sender is one of them (spec 5, check 9). */
     if (S.n_sec) {
         lock();
         int ni = node_find(src);
@@ -1728,7 +1738,7 @@ tl_err_t tl_channel_move(uint8_t ch, uint16_t after_ms, uint8_t repeat)
     uint8_t b[TL_HDR_LEN + 1 + 4];
     /* Repetitions use the same sequence number; receivers process them once */
     uint32_t ctr = S.ctr++;
-    hdr_build(b, TL_T_CTRL, TL_F_EP, (uint16_t)ctr);
+    hdr_build(b, TL_T_CTRL, 0, (uint16_t)ctr);
     b[TL_HDR_LEN] = S.ep;
     b[TL_HDR_LEN + 1] = TL_CTRL_CH_MOVE;
     b[TL_HDR_LEN + 2] = ch;
@@ -1809,8 +1819,8 @@ void tl_set_hw_ack(bool on)
 
 TL_FAST void tl_hal_tx_status(const uint8_t dst[6], const uint8_t *b, size_t len, bool ok)
 {
-    if (!S.inited || len < TL_HDR_LEN || b[0] != TL_MAGIC || b[2] != TL_T_DATA || !(b[3] & TL_F_HA)) return;
-    uint16_t seq = get16(b + 6);
+    if (!S.inited || len < TL_HDR_LEN || b[TL_OFF_VERSION] != TL_VERSION || b[TL_OFF_TYPE] != TL_T_DATA || !(b[TL_OFF_FLAGS] & TL_F_HA)) return;
+    uint16_t seq = get16(b + TL_OFF_SEQ);
     lock();
     uint64_t t = now();
     int ni = node_find(dst);
@@ -1965,7 +1975,7 @@ tl_err_t tl_announce_busy(uint16_t ms, uint8_t repeat)
     uint8_t b[TL_HDR_LEN + 1 + 3];
     /* Repetitions use the same sequence number; receivers process them once */
     uint32_t ctr = S.ctr++;
-    hdr_build(b, TL_T_CTRL, TL_F_EP, (uint16_t)ctr);
+    hdr_build(b, TL_T_CTRL, 0, (uint16_t)ctr);
     b[TL_HDR_LEN] = S.ep;
     b[TL_HDR_LEN + 1] = TL_CTRL_BUSY;
     put16(b + TL_HDR_LEN + 2, ms);
@@ -2144,6 +2154,14 @@ void tl_test_sec_force(const uint8_t mac[6], uint8_t sid, const uint8_t ktx[16],
         S.ep = ep;
         S.timer_at = 0;
     }
+    unlock();
+}
+
+/* Test only: advances the own DATA/CTRL counter, as sends to other destinations do. */
+void tl_test_ctr_add(uint32_t n)
+{
+    lock();
+    S.ctr += n;
     unlock();
 }
 #endif

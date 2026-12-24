@@ -102,30 +102,31 @@ static void setup(bool adaptive, bool follow)
     tl_peer_add(PEER);
 }
 
-/* Builds a frame from the peer to this TLE */
-static size_t mk(uint8_t *b, uint8_t type, uint8_t flags, uint16_t net, uint16_t seq, const void *pl, size_t n)
+/* Builds a frame from the peer to this TLE. DATA and CTRL carry the epoch (spec 4.7): with noep, a fixed epoch is
+ * inserted after TS and PA; otherwise pl includes it. */
+static size_t mk_(uint8_t *b, uint8_t type, uint8_t flags, uint16_t net, uint16_t seq, const void *pl, size_t n, bool noep)
 {
-    b[0] = TL_MAGIC; b[1] = TL_VERSION; b[2] = type; b[3] = flags;
-    b[4] = (uint8_t)net; b[5] = (uint8_t)(net >> 8); b[6] = (uint8_t)seq; b[7] = (uint8_t)(seq >> 8);
-    if (n) memcpy(b + 8, pl, n);
-    /* DATA and CTRL carry EP (spec 4.7). If it is not set, a fixed epoch is inserted after TS and PA */
-    if (type != TL_T_ACK && !(flags & TL_F_EP)) {
-        size_t at = 8 + ((flags & TL_F_TS) ? 4 : 0) + ((flags & TL_F_PA) ? 2 : 0);
-        if (at > 8 + n) at = 8 + n;
-        memmove(b + at + 1, b + at, 8 + n - at);
+    b[0] = TL_VERSION; b[1] = type; b[2] = flags;
+    b[3] = (uint8_t)net; b[4] = (uint8_t)(net >> 8); b[5] = (uint8_t)seq; b[6] = (uint8_t)(seq >> 8);
+    if (n) memcpy(b + 7, pl, n);
+    if (type != TL_T_ACK && noep) {
+        size_t at = 7 + ((flags & TL_F_TS) ? 4 : 0) + ((flags & TL_F_PA) ? 2 : 0);
+        if (at > 7 + n) at = 7 + n;
+        memmove(b + at + 1, b + at, 7 + n - at);
         b[at] = 0xE0;
-        b[3] = (uint8_t)(flags | TL_F_EP);
         n++;
     }
-    return 8 + n;
+    return 7 + n;
 }
+#define mk(b, type, flags, net, seq, pl, n) mk_(b, type, flags, net, seq, pl, n, true)
+#define mk_ep(b, type, flags, net, seq, pl, n) mk_(b, type, flags, net, seq, pl, n, false)
 static void ack_from_peer(uint16_t seq)
 {
-    uint8_t b[16], pl[3] = {1, (uint8_t)seq, (uint8_t)(seq >> 8)};
-    size_t n = mk(b, TL_T_ACK, 0, 0x1234, 0, pl, 3);
+    uint8_t b[16];
+    size_t n = mk(b, TL_T_ACK, 0, 0x1234, seq, NULL, 0);
     tl_input(PEER, ME, b, n, -40, t_now);
 }
-static uint16_t seq_of(const txf_t *f) { return (uint16_t)(f->b[6] | (f->b[7] << 8)); }
+static uint16_t seq_of(const txf_t *f) { return (uint16_t)(f->b[5] | (f->b[6] << 8)); }
 static void advance(uint64_t us) { t_now += us; if (t_timer && t_now >= t_timer) tl_timer_fire(); }
 
 static void t_bcast(void)
@@ -135,8 +136,8 @@ static void t_bcast(void)
     tl_send_opt_t o = {false, 0, 0, 7, false};
     CHECK(tl_send(NULL, "abc", 3, &o) == TL_OK);
     CHECK(ntx == 1 && memcmp(txq[0].dst, BC, 6) == 0);
-    CHECK(txq[0].len == 12 && txq[0].b[0] == TL_MAGIC && txq[0].b[2] == TL_T_DATA && txq[0].b[3] == TL_F_EP);
-    CHECK(txq[0].b[4] == 0x34 && txq[0].b[5] == 0x12 && memcmp(txq[0].b + 9, "abc", 3) == 0);
+    CHECK(txq[0].len == 11 && txq[0].b[0] == TL_VERSION && txq[0].b[1] == TL_T_DATA && txq[0].b[2] == 0);
+    CHECK(txq[0].b[3] == 0x34 && txq[0].b[4] == 0x12 && memcmp(txq[0].b + 8, "abc", 3) == 0);
     CHECK(n_result == 1 && last_res == TL_R_SENT && last_tag == 7);
     o.ack = true;
     CHECK(tl_send(NULL, "abc", 3, &o) == TL_ERR_ARG);
@@ -149,8 +150,8 @@ static void t_ack_ok(void)
     setup(false, false);
     tl_send_opt_t o = {true, 3, 0, 42, true};
     CHECK(tl_send(PEER, "xy", 2, &o) == TL_OK);
-    CHECK(ntx == 1 && memcmp(txq[0].dst, PEER, 6) == 0 && (txq[0].b[3] & TL_F_AR) && (txq[0].b[3] & TL_F_TS));
-    CHECK(txq[0].len == 8 + 4 + 1 + 2);
+    CHECK(ntx == 1 && memcmp(txq[0].dst, PEER, 6) == 0 && (txq[0].b[2] & TL_F_AR) && (txq[0].b[2] & TL_F_TS));
+    CHECK(txq[0].len == 7 + 4 + 1 + 2);
     CHECK(t_timer == t_now + 800);
     CHECK(n_result == 0);
     advance(470);
@@ -173,7 +174,7 @@ static void t_retry(void)
     tl_send(PEER, "z", 1, &o);
     uint16_t s0 = seq_of(&txq[0]);
     advance(800);
-    CHECK(ntx == 2 && seq_of(&txq[1]) == s0 && (txq[1].b[3] & TL_F_RT));
+    CHECK(ntx == 2 && seq_of(&txq[1]) == s0 && (txq[1].b[2] & TL_F_RT));
     advance(300);
     ack_from_peer(s0);
     CHECK(last_res == TL_R_DELIVERED && last_info.tries == 2);
@@ -221,12 +222,12 @@ static void t_rx(void)
     size_t n = mk(b, TL_T_DATA, TL_F_AR, 0x1234, 100, "hi", 2);
     tl_input(PEER, ME, b, n, -50, t_now);
     CHECK(n_recv == 1 && last_len == 2 && memcmp(last_data, "hi", 2) == 0 && last_rx.seq == 100 && last_rx.to_me);
-    CHECK(ntx == 1 && txq[0].b[2] == TL_T_ACK && memcmp(txq[0].dst, PEER, 6) == 0 && !(txq[0].b[3] & TL_F_RT));
-    CHECK(txq[0].b[8] == 1 && txq[0].b[9] == 100 && txq[0].b[10] == 0);
+    CHECK(ntx == 1 && txq[0].b[1] == TL_T_ACK && memcmp(txq[0].dst, PEER, 6) == 0 && !(txq[0].b[2] & TL_F_RT));
+    CHECK(txq[0].len == 7 && seq_of(&txq[0]) == 100);
     /* Duplicate (retransmission): the ACK is returned with RT, but the data is not delivered */
-    b[3] |= TL_F_RT;
+    b[2] |= TL_F_RT;
     tl_input(PEER, ME, b, n, -50, t_now);
-    CHECK(n_recv == 1 && ntx == 2 && (txq[1].b[3] & TL_F_RT));
+    CHECK(n_recv == 1 && ntx == 2 && (txq[1].b[2] & TL_F_RT));
     /* Out of order */
     n = mk(b, TL_T_DATA, 0, 0x1234, 102, "a", 1); tl_input(PEER, BC, b, n, -50, t_now);
     n = mk(b, TL_T_DATA, 0, 0x1234, 101, "a", 1); tl_input(PEER, BC, b, n, -50, t_now);
@@ -247,13 +248,19 @@ static void t_rx(void)
     CHECK(n_recv == 7);
     n = mk(b, TL_T_DATA, 0, 0x1234, 7, "a", 1); tl_input(PEER, OTHER, b, n, -50, t_now);
     CHECK(n_recv == 7);
-    /* Version and magic */
-    n = mk(b, TL_T_DATA, 0, 0x1234, 8, "a", 1); b[1] = 0x21; tl_input(PEER, BC, b, n, -50, t_now);
+    /* Version */
+    n = mk(b, TL_T_DATA, 0, 0x1234, 8, "a", 1); b[0] = 0x21; tl_input(PEER, BC, b, n, -50, t_now);
     CHECK(n_recv == 7);
-    n = mk(b, TL_T_DATA, 0, 0x1234, 9, "a", 1); b[1] = 0x03; tl_input(PEER, BC, b, n, -50, t_now);
-    CHECK(n_recv == 7); /* During 0.1.x every other version is discarded (0.1.3 = 0x03) */
-    n = mk(b, TL_T_DATA, 0, 0x1234, 9, "a", 1); b[1] = 0x05; tl_input(PEER, BC, b, n, -50, t_now);
+    n = mk(b, TL_T_DATA, 0, 0x1234, 9, "a", 1); b[0] = 0x03; tl_input(PEER, BC, b, n, -50, t_now);
+    CHECK(n_recv == 7); /* every other version is discarded */
+    n = mk(b, TL_T_DATA, 0, 0x1234, 9, "a", 1); b[0] = 0x05; tl_input(PEER, BC, b, n, -50, t_now);
     CHECK(n_recv == 7);
+    {
+        /* The frame format of specification 0.1.7 and earlier starts with 0x7A: discarded as another version */
+        static const uint8_t old[] = {0x7A, 0x04, 0x01, 0x20, 0x34, 0x12, 0x09, 0x00, 0xE0, 'a'};
+        tl_input(PEER, BC, old, sizeof old, -50, t_now);
+        CHECK(n_recv == 7);
+    }
     /* A protected frame from a peer without SEC (and group addressed) is discarded */
     n = mk(b, TL_T_DATA, TL_F_SEC, 0x1234, 9, "a", 1); tl_input(PEER, BC, b, n, -50, t_now);
     CHECK(n_recv == 7);
@@ -294,7 +301,7 @@ static void t_chmove(void)
     /* Moving on our own */
     ntx = 0;
     CHECK(tl_channel_move(1, 20, 3) == TL_OK);
-    CHECK(ntx == 3 && txq[0].b[2] == TL_T_CTRL && txq[0].b[9] == TL_CTRL_CH_MOVE && txq[0].b[10] == 1);
+    CHECK(ntx == 3 && txq[0].b[1] == TL_T_CTRL && txq[0].b[8] == TL_CTRL_CH_MOVE && txq[0].b[9] == 1);
     CHECK(seq_of(&txq[0]) == seq_of(&txq[2]));
     advance(20000);
     CHECK(cur_ch == 1);
@@ -460,13 +467,13 @@ static void setup_cfg(bool jitter)
 static void data_ep(uint16_t seq, uint8_t ep, uint8_t flags)
 {
     uint8_t b[32], pl[2] = {ep, 'q'};
-    size_t n = mk(b, TL_T_DATA, (uint8_t)(flags | TL_F_EP), 0x1234, seq, pl, 2);
+    size_t n = mk_ep(b, TL_T_DATA, flags, 0x1234, seq, pl, 2);
     tl_input(PEER, ME, b, n, -50, t_now);
 }
 static void busy_from_peer(uint16_t seq, uint16_t ms)
 {
     uint8_t b[32], pl[4] = {7, TL_CTRL_BUSY, (uint8_t)ms, (uint8_t)(ms >> 8)};
-    size_t n = mk(b, TL_T_CTRL, TL_F_EP, 0x1234, seq, pl, 4);
+    size_t n = mk_ep(b, TL_T_CTRL, 0, 0x1234, seq, pl, 4);
     tl_input(PEER, ME, b, n, -45, t_now);
 }
 
@@ -487,12 +494,11 @@ static void t_jitter(void)
     printf("  wait: %llu to %llu us\n", (unsigned long long)lo, (unsigned long long)hi);
     CHECK(lo >= 800 && hi <= 1000 && hi > lo + 100);
     /* The epoch and the first sequence number change at each start (from the time if the HAL has no random source) */
-    uint8_t ep0 = txq[0].b[8];
+    uint8_t ep0 = txq[0].b[7];
     t_now += 12345;
     setup_cfg(false);
     tl_send(NULL, "x", 1, NULL);
-    CHECK(txq[0].b[3] & TL_F_EP);
-    printf("  epoch: %u -> %u\n", ep0, txq[0].b[8]);
+    printf("  epoch: %u -> %u\n", ep0, txq[0].b[7]);
 }
 
 static void t_epoch(void)
@@ -537,8 +543,8 @@ static void t_busy(void)
     CHECK(ntx == 1 && n_result == 0);
     advance(10000 - 5800);
     CHECK(ntx == 3); /* both are sent when the time comes */
-    CHECK((txq[1].b[3] & TL_F_RT) || (txq[2].b[3] & TL_F_RT)); /* one retransmission, one first transmission */
-    CHECK(!((txq[1].b[3] & TL_F_RT) && (txq[2].b[3] & TL_F_RT)));
+    CHECK((txq[1].b[2] & TL_F_RT) || (txq[2].b[2] & TL_F_RT)); /* one retransmission, one first transmission */
+    CHECK(!((txq[1].b[2] & TL_F_RT) && (txq[2].b[2] & TL_F_RT)));
     ack_from_peer(s0);
     CHECK(last_res == TL_R_DELIVERED && last_info.tries == 2);
     ack_from_peer(seq_of(&txq[ntx - 1]) == s0 ? seq_of(&txq[ntx - 2]) : seq_of(&txq[ntx - 1]));
@@ -564,7 +570,7 @@ static void t_busy(void)
     /* 5. Announcing on our own */
     int k = ntx;
     CHECK(tl_announce_busy(20, 0) == TL_OK && ntx == k + 2);
-    CHECK(txq[k].b[2] == TL_T_CTRL && memcmp(txq[k].dst, BC, 6) == 0 && txq[k].b[9] == TL_CTRL_BUSY && txq[k].b[10] == 20);
+    CHECK(txq[k].b[1] == TL_T_CTRL && memcmp(txq[k].dst, BC, 6) == 0 && txq[k].b[8] == TL_CTRL_BUSY && txq[k].b[9] == 20);
     CHECK(seq_of(&txq[k]) == seq_of(&txq[k + 1]));
 }
 
@@ -625,9 +631,9 @@ static void t_hwack(void)
     tl_set_hw_result_late(true); /* first check the form that reports on the ta-link ACK */
     tl_send_opt_t o = {true, 3, 0, 1, false};
     CHECK(tl_send(PEER, "a", 1, &o) == TL_OK);
-    CHECK(ntx == 1 && (txq[0].b[3] & TL_F_HA) && (txq[0].b[3] & TL_F_AR));
+    CHECK(ntx == 1 && (txq[0].b[2] & TL_F_HA) && (txq[0].b[2] & TL_F_AR));
     uint16_t sq = seq_of(&txq[0]);
-    tl_hal_tx_status(PEER, txq[0].b, 8, true);
+    tl_hal_tx_status(PEER, txq[0].b, TL_HDR_LEN, true);
     CHECK(n_result == 0); /* a link-layer success alone does not mean delivered */
     advance(1000);
     CHECK(ntx == 1); /* no retransmission before the wait (2000 + 4000 until measured) */
@@ -642,7 +648,7 @@ static void t_hwack(void)
     advance(3499);
     CHECK(ntx == 2);
     advance(1);
-    CHECK(ntx == 3 && seq_of(&txq[2]) == sq && (txq[2].b[3] & TL_F_RT));
+    CHECK(ntx == 3 && seq_of(&txq[2]) == sq && (txq[2].b[2] & TL_F_RT));
     tl_get_stats(&st);
     CHECK(st.hw_false_ok == 1 && st.hw_ack_ok == 2);
     ack_from_peer(sq);
@@ -662,7 +668,7 @@ static void t_hwack(void)
     o.tag = 9;
     o.retries = 1;
     CHECK(tl_send(PEER, "d", 1, &o) == TL_OK);
-    tl_hal_tx_status(PEER, txq[0].b, 8, true);
+    tl_hal_tx_status(PEER, txq[0].b, TL_HDR_LEN, true);
     CHECK(n_result == 1 && last_res == TL_R_DELIVERED && last_tag == 9);
     advance(6000);
     CHECK(ntx == 2); /* no ACK came, so it was retransmitted internally */
@@ -686,20 +692,20 @@ static void t_hwack(void)
     advance(1999);
     CHECK(ntx == 0);
     advance(1);
-    CHECK(ntx == 1 && txq[0].b[2] == TL_T_ACK && txq[0].b[8] == 2);
-    CHECK(txq[0].b[9] == 5 && txq[0].b[11] == 6 && memcmp(txq[0].dst, PEER, 6) == 0);
+    CHECK(ntx == 1 && txq[0].b[1] == TL_T_ACK && txq[0].len == 7 + 2);
+    CHECK(seq_of(&txq[0]) == 5 && txq[0].b[7] == 6 && txq[0].b[8] == 0 && memcmp(txq[0].dst, PEER, 6) == 0);
     /* returned at once when 8 are queued */
     for (uint16_t k = 0; k < 8; k++) {
         n = mk(b, TL_T_DATA, TL_F_AR | TL_F_HA, 0x1234, (uint16_t)(10 + k), "\x00z", 2);
         tl_input(PEER, ME, b, n, -40, t_now);
     }
-    CHECK(ntx == 2 && txq[1].b[8] == 8);
+    CHECK(ntx == 2 && txq[1].len == 7 + 14 && seq_of(&txq[1]) == 10 && txq[1].b[7 + 12] == 17);
     tl_get_stats(&st);
     CHECK(st.ack_agg_tx == 2 && st.ack_agg_seqs == 10);
     /* DATA without HA is acknowledged at once, as before */
     n = mk(b, TL_T_DATA, TL_F_AR, 0x1234, 30, "\x00w", 2);
     tl_input(PEER, ME, b, n, -40, t_now);
-    CHECK(ntx == 3 && txq[2].b[2] == TL_T_ACK && txq[2].b[8] == 1);
+    CHECK(ntx == 3 && txq[2].b[1] == TL_T_ACK && txq[2].len == 7 && seq_of(&txq[2]) == 30);
     CHECK(lock_depth == 0);
 
     /* Piggybacked on a reply: if one ACK is queued, it rides on the DATA sent now and no aggregated ACK is sent */
@@ -709,8 +715,8 @@ static void t_hwack(void)
     tl_input(PEER, ME, b, n, -40, t_now);
     tl_send_opt_t o2 = {true, 3, 0, 2, false};
     CHECK(tl_send(PEER, "r", 1, &o2) == TL_OK);
-    CHECK(ntx == 1 && (txq[0].b[3] & TL_F_PA) && txq[0].b[8] == 40 && txq[0].b[9] == 0);
-    CHECK(txq[0].len == TL_HDR_LEN + 2 + 1 + 1 && txq[0].b[11] == 'r');
+    CHECK(ntx == 1 && (txq[0].b[2] & TL_F_PA) && txq[0].b[7] == 40 && txq[0].b[8] == 0);
+    CHECK(txq[0].len == TL_HDR_LEN + 2 + 1 + 1 && txq[0].b[10] == 'r');
     advance(3000);
     CHECK(ntx == 1); /* no aggregated ACK (and no DATA retransmission yet) */
     tl_get_stats(&st);
@@ -722,9 +728,9 @@ static void t_hwack(void)
     tl_input(PEER, ME, b, n, -40, t_now);
     o2.ack = false;
     CHECK(tl_send(PEER, "s", 1, &o2) == TL_OK);
-    CHECK(ntx == 2 && !(txq[1].b[3] & TL_F_PA));
+    CHECK(ntx == 2 && !(txq[1].b[2] & TL_F_PA));
     advance(2000);
-    CHECK(ntx == 3 && txq[2].b[2] == TL_T_ACK && txq[2].b[8] == 2);
+    CHECK(ntx == 3 && txq[2].b[1] == TL_T_ACK && txq[2].len == 7 + 2 && seq_of(&txq[2]) == 41 && txq[2].b[7] == 42);
     /* When the peer receives the piggybacked ACK, the sender's send becomes delivered */
     setup(false, false);
     tl_set_hw_ack(true);
@@ -732,7 +738,7 @@ static void t_hwack(void)
     o2.ack = true;
     CHECK(tl_send(PEER, "a", 1, &o2) == TL_OK);
     uint16_t s2 = seq_of(&txq[0]);
-    tl_hal_tx_status(PEER, txq[0].b, 8, true);
+    tl_hal_tx_status(PEER, txq[0].b, TL_HDR_LEN, true);
     uint8_t pb[2] = {(uint8_t)(s2 & 0xff), (uint8_t)(s2 >> 8)};
     uint8_t d[4] = {pb[0], pb[1], 0, 'e'};
     n = mk(b, TL_T_DATA, TL_F_PA, 0x1234, 77, d, 4);
@@ -749,18 +755,35 @@ static void t_review(void)
     uint8_t b[64];
     tl_stats_t st;
     /* Other versions are counted separately */
-    size_t n = mk(b, TL_T_DATA, 0, 0x1234, 1, "a", 1); b[1] = 0x03; tl_input(PEER, ME, b, n, -50, t_now);
+    size_t n = mk(b, TL_T_DATA, 0, 0x1234, 1, "a", 1); b[0] = 0x03; tl_input(PEER, ME, b, n, -50, t_now);
     tl_get_stats(&st);
     CHECK(n_recv == 0 && st.rx_drop_ver == 1);
-    /* Unknown Type, DATA without EP, and ACK with TS are discarded */
-    n = mk(b, 9, TL_F_EP, 0x1234, 2, "ea", 2); tl_input(PEER, ME, b, n, -50, t_now);
-    n = mk(b, TL_T_DATA, 0, 0x1234, 3, "a", 1); b[3] = 0; memmove(b + 8, b + 9, 1); tl_input(PEER, ME, b, n - 1, -50, t_now);
+    /* Unknown Type, DATA without the epoch, ACK with TS, and ACK with an odd length are discarded */
+    n = mk_ep(b, 9, 0, 0x1234, 2, "ea", 2); tl_input(PEER, ME, b, n, -50, t_now);
+    n = mk_ep(b, TL_T_DATA, 0, 0x1234, 3, NULL, 0); tl_input(PEER, ME, b, n, -50, t_now);
     {
-        uint8_t pl[7] = {0, 0, 0, 0, 1, 0, 0};
-        n = mk(b, TL_T_ACK, TL_F_TS, 0x1234, 0, pl, 7); tl_input(PEER, ME, b, n, -50, t_now);
+        uint8_t pl[4] = {0, 0, 0, 0};
+        n = mk(b, TL_T_ACK, TL_F_TS, 0x1234, 0, pl, 4); tl_input(PEER, ME, b, n, -50, t_now);
+        n = mk(b, TL_T_ACK, 0, 0x1234, 0, pl, 1); tl_input(PEER, ME, b, n, -50, t_now);
     }
     tl_get_stats(&st);
-    CHECK(n_recv == 0 && st.rx_drop_hdr == 3);
+    CHECK(n_recv == 0 && st.rx_drop_hdr == 4);
+    /* Reserved flags are ignored */
+    n = mk(b, TL_T_DATA, 0x20 | 0x80, 0x1234, 3, "a", 1); tl_input(PEER, ME, b, n, -50, t_now);
+    CHECK(n_recv == 1);
+    n_recv = 0;
+    /* One ACK frame with several sequence numbers: the first in the Sequence field, the others after the header */
+    {
+        tl_send_opt_t oa = {true, 3, 0, 9, false};
+        uint16_t q[3];
+        ntx = 0;
+        n_result = 0;
+        for (int i = 0; i < 3; i++) { CHECK(tl_send(PEER, "m", 1, &oa) == TL_OK); q[i] = seq_of(&txq[i]); }
+        uint8_t pl[4] = {(uint8_t)q[1], (uint8_t)(q[1] >> 8), (uint8_t)q[2], (uint8_t)(q[2] >> 8)};
+        n = mk(b, TL_T_ACK, 0, 0x1234, q[0], pl, 4); tl_input(PEER, ME, b, n, -50, t_now);
+        CHECK(n == 11 && n_result == 3 && last_res == TL_R_DELIVERED);
+        n_result = 0;
+    }
     /* 0xFFFF: DATA is accepted but not acknowledged. CTRL is discarded */
     ntx = 0;
     n = mk(b, TL_T_DATA, TL_F_AR, TL_NET_ANY, 4, "a", 1); tl_input(PEER, ME, b, n, -50, t_now);

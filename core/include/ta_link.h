@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * ta-link (working name): core API of a thin transport over IEEE 802.11 vendor-specific action frames.
- * Implements specification 0.1.6 (wire version 4), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
+ * Implements specification 0.1.8 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
  * Identifiers use the prefix tl_ / TL_.
  *
  * - C99. No operating system dependency. No dynamic memory allocation; table sizes are fixed at build time
@@ -59,19 +59,25 @@ extern "C" {
 #endif
 
 /* ---- Versions ---- */
-/* Version of this implementation (Semantic Versioning; independent of the specification version and the wire
+/* Version of this implementation (+0.0.1 with each release; independent of the specification version and the wire
  * version). TL_SPEC_VERSION is the specification version it implements. */
-#define TL_LIB_VERSION "0.1.0"
+#define TL_LIB_VERSION "0.1.1"
 #define TL_LIB_VERSION_MAJOR 0
 #define TL_LIB_VERSION_MINOR 1
-#define TL_LIB_VERSION_PATCH 0
-#define TL_SPEC_VERSION "0.1.6"
+#define TL_LIB_VERSION_PATCH 1
+#define TL_SPEC_VERSION "0.1.8"
 
 /* ---- Protocol values ---- */
-#define TL_MAGIC 0x7A
-#define TL_VERSION 0x04 /* wire version 4 (spec 1.4, 4.5). Defined by the spec, independently of the specification
-                         * version (TL_SPEC_VERSION). Receivers require an exact match. Not interoperable with 0.1.3 and earlier. */
-#define TL_HDR_LEN 8
+#define TL_VERSION 0x01 /* wire version 1 (spec 1.4, 4.5). Defined by the spec, independently of the specification
+                         * version (TL_SPEC_VERSION). Receivers require an exact match. Not interoperable with the
+                         * frame format of specification 0.1.7 and earlier. */
+#define TL_HDR_LEN 7
+/* Offsets of the header fields (spec 4.5) */
+#define TL_OFF_VERSION 0
+#define TL_OFF_TYPE 1
+#define TL_OFF_FLAGS 2
+#define TL_OFF_NET 3 /* 2 octets */
+#define TL_OFF_SEQ 5 /* 2 octets. Unprotected ACK frames: the first acknowledged sequence number (spec 4.8.2) */
 #define TL_NET_ANY 0xFFFF
 #define TL_BUSY_MAX_MS 1000 /* longest Busy duration (spec 8.4) */
 
@@ -81,7 +87,6 @@ typedef enum { TL_T_DATA = 1, TL_T_ACK = 2, TL_T_CTRL = 3 } tl_type_t;
 #define TL_F_PA 0x04
 #define TL_F_RT 0x08
 #define TL_F_SEC 0x10 /* protected frame (spec 10) */
-#define TL_F_EP 0x20  /* epoch field (1 octet) present (spec 4.7, 7) */
 #define TL_F_HA 0x40  /* link-assisted mode (spec 6.2): fast decision from the link-layer ACK; the receiver returns deferred, aggregated T-ACKs */
 #define TL_CTRL_CH_MOVE 0x01
 #define TL_CTRL_BUSY 0x02     /* "I cannot return acknowledgements for X ms" (spec 8.4) */

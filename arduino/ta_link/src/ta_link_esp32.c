@@ -3,7 +3,7 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ESP32 HAL for ta-link (working name) (spec 0.1.6, wire version 4; frame format in section 4 of draft-kodama-talink-00).
+ * ESP32 HAL for ta-link (working name) (spec 0.1.8, wire version 1; frame format in section 4 of draft-kodama-talink-00).
  *
  * Send: as an 802.11 action frame (vendor-specific, category 127) with esp_wifi_80211_tx.
  *   Address 1 is the destination (FF..FF if group addressed), Address 2 is our own address, Address 3 is our own
@@ -103,7 +103,7 @@ static struct {
      * order and are matched from the head. Under load, info->data in the completion notification sometimes
      * pointed to a different frame (2026-12-20) */
     SemaphoreHandle_t txmtx;
-    struct { uint8_t dst[6]; uint8_t hdr[8]; bool hw; } txq[32];
+    struct { uint8_t dst[6]; uint8_t hdr[TL_HDR_LEN]; bool hw; } txq[32];
     volatile uint32_t txq_head, txq_tail; /* head is advanced by the completion side, tail by the sending side */
     esp_timer_handle_t timer;
     TimerHandle_t watch;
@@ -127,7 +127,7 @@ static struct {
  * arrives as a WIFI_EVENT_ACTION_TX_STATUS event. esp_wifi_80211_tx sometimes mistook another nearby ACK for
  * ours and reported success (2026-12-21), so check whether another path behaves the same */
 static SemaphoreHandle_t s_atx_mtx;
-static struct { uint8_t dst[6]; uint8_t hdr[8]; } s_atxq[32];
+static struct { uint8_t dst[6]; uint8_t hdr[TL_HDR_LEN]; } s_atxq[32];
 static volatile uint32_t s_atxq_head, s_atxq_tail;
 
 static int atx_send(const uint8_t dst[6], const uint8_t *body, size_t len, const uint8_t *act, size_t act_len)
@@ -150,7 +150,7 @@ static int atx_send(const uint8_t dst[6], const uint8_t *body, size_t len, const
     bool qok = qi - s_atxq_head < 32;
     if (qok) {
         memcpy(s_atxq[qi % 32].dst, dst, 6);
-        memcpy(s_atxq[qi % 32].hdr, body, len >= 8 ? 8 : len);
+        memcpy(s_atxq[qi % 32].hdr, body, len >= TL_HDR_LEN ? TL_HDR_LEN : len);
         __atomic_store_n(&s_atxq_tail, qi + 1, __ATOMIC_RELEASE);
     } else H.st.txq_over++;
     esp_err_t e = esp_wifi_action_tx_req(r);
@@ -173,12 +173,12 @@ static void on_atx_status(void *arg, esp_event_base_t base, int32_t id, void *da
     else H.st.atx_fail++;
     uint32_t h = s_atxq_head;
     if (h == __atomic_load_n(&s_atxq_tail, __ATOMIC_ACQUIRE)) return;
-    uint8_t dst[6], hdr[8];
+    uint8_t dst[6], hdr[TL_HDR_LEN];
     memcpy(dst, s_atxq[h % 32].dst, 6);
-    memcpy(hdr, s_atxq[h % 32].hdr, 8);
+    memcpy(hdr, s_atxq[h % 32].hdr, TL_HDR_LEN);
     s_atxq_head = h + 1;
     H.st.hw_status_n++;
-    tl_hal_tx_status(dst, hdr, 8, ok);
+    tl_hal_tx_status(dst, hdr, TL_HDR_LEN, ok);
 }
 
 static TL_PFAST int h_tx(void *ctx, const uint8_t dst[6], const uint8_t *body, size_t len)
@@ -206,7 +206,7 @@ static TL_PFAST int h_tx(void *ctx, const uint8_t dst[6], const uint8_t *body, s
     /* Spec 4.3: every individually addressed frame uses Address 1 as the destination (the hardware does the
      * ACK and retransmission). For HA DATA, the transmit result is reported to the core */
     bool bcast = memcmp(dst, BCAST, 6) == 0;
-    bool hw = len >= 8 && body[2] == 1 && (body[3] & TL_F_HA) && !bcast;
+    bool hw = len >= TL_HDR_LEN && body[TL_OFF_TYPE] == TL_T_DATA && (body[TL_OFF_FLAGS] & TL_F_HA) && !bcast;
     memcpy(f + 4, dst, 6);
     memcpy(f + 10, H.mac, 6);
     /* Address 3: our own MAC for individually addressed frames (anything else makes driver processing longer;
@@ -249,7 +249,7 @@ static TL_PFAST int h_tx(void *ctx, const uint8_t dst[6], const uint8_t *body, s
     bool qok = qi - H.txq_head < 32;
     if (qok) {
         memcpy(H.txq[qi % 32].dst, dst, 6);
-        memcpy(H.txq[qi % 32].hdr, body, len >= 8 ? 8 : len);
+        memcpy(H.txq[qi % 32].hdr, body, len >= TL_HDR_LEN ? TL_HDR_LEN : len);
         H.txq[qi % 32].hw = hw;
         __atomic_store_n(&H.txq_tail, qi + 1, __ATOMIC_RELEASE);
     } else H.st.txq_over++;
@@ -433,9 +433,9 @@ static TL_PFAST int on_action_normal(void *arg, void *hdr_v, uint8_t *act, uint8
     if (!hdr_v || !act || end <= act) return 0;
     const uint8_t *hdr = (const uint8_t *)hdr_v;
     size_t alen = (size_t)(end - act);
-    /* Wire version 4 format: category 127, 3-byte identifier, then the body. Destination is Address 1 */
+    /* Category 127, 3-byte identifier, then the body. Destination is Address 1 */
     const size_t before = 4u;
-    if (alen < before + 8) return 0;
+    if (alen < before + TL_HDR_LEN) return 0;
     if (act[0] != CAT_VENDOR || memcmp(act + 1, TL_OUI, 3) != 0) return 0;
     const uint8_t *dst = hdr + 4;
     const uint8_t *b = act + before;
@@ -470,8 +470,8 @@ static TL_PFAST int on_roc_rx(uint8_t *hdr, uint8_t *payload, size_t len, uint8_
     if (H.down) return 0;
     int64_t t = esp_timer_get_time();
     H.st.roc_rx_all++;
-    const size_t before = 4u; /* Wire version 4 format. Destination is Address 1 */
-    if (len < before + 8 || payload[0] != CAT_VENDOR || memcmp(payload + 1, TL_OUI, 3) != 0) return 0;
+    const size_t before = 4u; /* Category and OI. Destination is Address 1 */
+    if (len < before + TL_HDR_LEN || payload[0] != CAT_VENDOR || memcmp(payload + 1, TL_OUI, 3) != 0) return 0;
     const uint8_t *dst = hdr + 4;
     if (memcmp(dst, H.mac, 6) != 0 && memcmp(dst, BCAST, 6) != 0) return 0;
     H.st.roc_rx++;
@@ -530,16 +530,16 @@ static void on_tx_done(const esp_80211_tx_info_t *info)
     /* For HA DATA, report the link-layer ACK result to the core (spec 6.4.2) */
     uint32_t h = H.txq_head;
     if (h != __atomic_load_n(&H.txq_tail, __ATOMIC_ACQUIRE)) {
-        uint8_t dst[6], hdr[8];
+        uint8_t dst[6], hdr[TL_HDR_LEN];
         bool hw = H.txq[h % 32].hw;
         memcpy(dst, H.txq[h % 32].dst, 6);
-        memcpy(hdr, H.txq[h % 32].hdr, 8);
+        memcpy(hdr, H.txq[h % 32].hdr, TL_HDR_LEN);
         H.txq_head = h + 1;
         /* Check that matching works: does the notification's destination (Address 1) match the recorded destination? */
         if (info->des_addr && memcmp(info->des_addr, dst, 6) != 0) H.st.hw_status_bad++;
         if (hw) {
             H.st.hw_status_n++;
-            tl_hal_tx_status(dst, hdr, 8, ok);
+            tl_hal_tx_status(dst, hdr, TL_HDR_LEN, ok);
         }
     }
 }

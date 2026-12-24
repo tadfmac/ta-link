@@ -18,22 +18,22 @@ Today the frames are carried in IEEE 802.11 vendor-specific Action frames. Devic
 
 | Implementation | Specification | Wire version (`TL_VERSION`) |
 |---|---|---|
+| 0.1.1 | 0.1.8 | 1 |
 | 0.1.0 | 0.1.6 | 4 |
+
+0.1.1 and 0.1.0 use different frame formats and do not interoperate: update all devices together. The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8).
 
 The three numbers are independent.
 
-- The implementation uses [Semantic Versioning](https://semver.org/) (0.MINOR.PATCH while the protocol is experimental).
-  - PATCH: fixes; the API (`ta_link.h`) and the wire format stay the same.
-  - MINOR: the API changes, a feature of the specification is added, or a new wire version is supported.
-  - 1.0.0: when the specification is no longer experimental and the API and wire format are to be kept.
+- The implementation version goes up by 0.0.1 with each release, whatever the size of the change. It does not tell whether releases are compatible: check the wire version in the table above.
 - The specification version changes when its text changes. A text-only change of the specification does not require a new implementation release.
 - The wire version is the value in each frame. Receivers accept only an exact match, so devices interoperate only if their wire versions are equal.
 
-The core, both HALs, and the Arduino library share one version and one tag (`v0.1.0`). The code defines all three numbers:
+The core, both HALs, and the Arduino library share one version and one tag (`v0.1.1`). The code defines all three numbers:
 
-- `TL_LIB_VERSION` ("0.1.0");
-- `TL_SPEC_VERSION` ("0.1.6");
-- `TL_VERSION` (0x04).
+- `TL_LIB_VERSION` ("0.1.1");
+- `TL_SPEC_VERSION` ("0.1.8");
+- `TL_VERSION` (0x01).
 
 `tl-linux` prints them in its usage text. The example `tl_peer` prints them for the `m` command.
 
@@ -149,7 +149,7 @@ The specification contains no HAL and does not depend on any chip. Things specif
 
 ### Settings for the specified behaviour
 
-The frame format is always that of wire version 4, whatever the HAL settings.
+The frame format is always that of wire version 1, whatever the HAL settings.
 
 | Setting | Value | Specification |
 |---|---|---|

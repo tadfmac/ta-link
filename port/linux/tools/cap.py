@@ -57,8 +57,8 @@ while time.time() < t_end:
     oi = bytes(body[1:4])
     if oi == b"\x32\x22\xe5":
         kind = "ta-link"
-        if len(body) > 6:
-            types[(body[4], body[5], body[6], body[8] | body[9] << 8)] += 1  # magic, version, type, net
+        if len(body) > 8:
+            types[(body[4], body[5], body[7] | body[8] << 8)] += 1  # version, type, net
     elif oi == b"\x18\xfe\x34":
         kind = "esp-now"
     else:
@@ -73,5 +73,5 @@ for (kind, src, dst), n in sorted(cnt.items(), key=lambda x: -x[1]):
     r = rssi[(kind, src, dst)]
     rs = ("rssi median %d dBm" % sorted(r)[len(r) // 2]) if r else ""
     print("%-8s %s -> %s  %6d  %s" % (kind, src, dst, n, rs))
-for (m, v, t, net), n in types.items():
-    print("ta-link magic=%02x ver=%02x type=%02x net=%04x : %d" % (m, v, t, net, n))
+for (v, t, net), n in types.items():
+    print("ta-link ver=%02x type=%02x net=%04x : %d" % (v, t, net, n))

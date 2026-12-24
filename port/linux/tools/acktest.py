@@ -56,7 +56,7 @@ def rx_loop():
             continue
         if a1 == ME and a2 == DST:
             sc = struct.unpack_from("<H", f, 22)[0]
-            events.append((t, "tack", "sc=%d retry=%d type=%02x len=%d" % (sc >> 4, (fc1 >> 3) & 1, body[6], len(body))))
+            events.append((t, "tack", "sc=%d retry=%d type=%02x len=%d" % (sc >> 4, (fc1 >> 3) & 1, body[5], len(body))))
 
 th = threading.Thread(target=rx_loop, daemon=True)
 th.start()
@@ -73,7 +73,7 @@ seq0 = int(time.time()) & 0xFFFF
 for i in range(COUNT):
     seq = (seq0 + i) & 0xFFFF
     hdr = bytes([0xD0, 0x00, 0x00, 0x00]) + DST + ME + ME + b"\x00\x00"
-    tl = bytes.fromhex(os.environ.get("PREFIX", "7f3222e5")) + bytes([0x7A, 0x04, 0x01, 0x21]) + struct.pack("<HH", NET, seq) + bytes([0xA5, 0x00])
+    tl = bytes.fromhex(os.environ.get("PREFIX", "7f3222e5")) + bytes([0x01, 0x01, 0x01]) + struct.pack("<HH", NET, seq) + bytes([0xA5, 0x00])
     t_send = time.monotonic()
     tx.send(radiotap() + hdr + tl)
     events.append((t_send, "sent", "seq=%d" % seq))

@@ -188,7 +188,7 @@ def main():
                 roc()
                 t_roc = time.monotonic()
             seq = (seq0 + i) & 0xFFFF
-            fr = bytes([0xD0, 0, 0, 0]) + dst + me + me + b"\0\0" + PFX + bytes([0x7A, 0x04, 0x01, 0x21]) + struct.pack(
+            fr = bytes([0xD0, 0, 0, 0]) + dst + me + me + b"\0\0" + PFX + bytes([0x01, 0x01, 0x01]) + struct.pack(
                 "<HH", net, seq) + bytes([0xA5, 0x00])
             attrs = [dev_attr, attr(A_WIPHY_FREQ, struct.pack("<I", freq)), attr(A_FRAME, fr)]
             if wait_ms:
@@ -212,7 +212,7 @@ def main():
                 for t, k, info in events:
                     if k == "txs" and info[0] == cookie and ack is None:
                         ack, t_txs = info[1], t
-                    if k == "rx" and t_tack is None and info[10:16] == dst and (info[30] == 0x02 or info[31] == 0x02):
+                    if k == "rx" and t_tack is None and info[10:16] == dst and info[30 if PUB else 29] == 0x02:
                         t_tack = t
             res.append((e, t_req - t0, ack, (t_txs - t0) if t_txs else None, (t_tack - t0) if t_tack else None))
             time.sleep(ivl)

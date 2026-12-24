@@ -33,6 +33,7 @@ void tlb_timer_fire(void);
 void tlb_hal_tx_status(const uint8_t dst[6], const uint8_t *body, size_t len, bool ok);
 int tlb_sec_idle(void);
 void tlb_set_hw_ack(bool on);
+void tl_test_ctr_add(uint32_t n);
 void tl_test_sec_force(const uint8_t mac[6], uint8_t sid, const uint8_t ktx[16], const uint8_t krx[16], uint32_t ctr, uint8_t ep);
 void tlb_test_sec_force(const uint8_t mac[6], uint8_t sid, const uint8_t ktx[16], const uint8_t krx[16], uint32_t ctr, uint8_t ep);
 
@@ -232,7 +233,7 @@ static bool hook_record_a(frame_t *f)
 }
 static bool hook_flip_a_data(frame_t *f)
 {
-    if (f->from == 0 && f->b[2] == TL_T_DATA && (f->b[3] & TL_F_SEC)) f->b[f->len - 9] ^= 0x01; /* last ciphertext octet */
+    if (f->from == 0 && f->b[TL_OFF_TYPE] == TL_T_DATA && (f->b[TL_OFF_FLAGS] & TL_F_SEC)) f->b[f->len - 9] ^= 0x01; /* last ciphertext octet */
     return true;
 }
 static bool hook_drop_all(frame_t *f) { (void)f; return false; }
@@ -338,17 +339,17 @@ static void test_unprotected(void)
     setup();
     establish();
     /* forged unprotected DATA from A's address, individually addressed: discarded, no ACK */
-    uint8_t f[32] = {TL_MAGIC, TL_VERSION, TL_T_DATA, TL_F_AR | TL_F_EP, 0x4C, 0x4D, 0x00, 0x10, 0x55, 'h', 'i'};
+    uint8_t f[32] = {TL_VERSION, TL_T_DATA, TL_F_AR, 0x4C, 0x4D, 0x00, 0x10, 0x55, 'h', 'i'};
     qn = 0;
-    tlb_input(MAC_A, MAC_B, f, 11, -40, T);
+    tlb_input(MAC_A, MAC_B, f, 10, -40, T);
     CHECK(DB.recv == 0 && qn == 0);
     /* group addressed DATA: delivered, marked as not protected */
-    f[3] = TL_F_EP;
-    tlb_input(MAC_A, BC, f, 11, -40, T);
+    f[2] = 0;
+    tlb_input(MAC_A, BC, f, 10, -40, T);
     CHECK(DB.recv == 1 && !DB.info.sec && !DB.info.to_me && DB.len == 2);
     /* group addressed Busy from A: ignored */
-    uint8_t bz[12] = {TL_MAGIC, TL_VERSION, TL_T_CTRL, TL_F_EP, 0x4C, 0x4D, 0x01, 0x10, 0x55, TL_CTRL_BUSY, 0x64, 0x00};
-    tlb_input(MAC_A, BC, bz, 12, -40, T);
+    uint8_t bz[11] = {TL_VERSION, TL_T_CTRL, 0, 0x4C, 0x4D, 0x01, 0x10, 0x55, TL_CTRL_BUSY, 0x64, 0x00};
+    tlb_input(MAC_A, BC, bz, 11, -40, T);
     CHECK(DB.busy_ev == 0);
     tl_stats_t sb;
     tlb_get_stats(&sb);
@@ -474,7 +475,7 @@ static void test_prev_hold(void)
     tl_get_stats(&sa0);
     tlb_get_stats(&sb0);
     /* the held frames (as retransmissions with RT would be) still arrive */
-    hb.b[3] |= TL_F_RT;
+    hb.b[TL_OFF_FLAGS] |= TL_F_RT;
     tl_input(MAC_B, hb.dst, hb.b, hb.len, -40, T);
     tlb_input(MAC_A, ha.dst, ha.b, ha.len, -40, T);
     CHECK(DA.recv == 2 && DA.len == 5 && memcmp(DA.data, "fromB", 5) == 0);
@@ -506,7 +507,7 @@ static void test_forged_init(void)
     frame_t init;
     bool found = false;
     for (int i = 0; i < nrec; i++)
-        if (rec[i].b[2] == TL_T_CTRL && !(rec[i].b[3] & TL_F_SEC) && rec[i].b[TL_HDR_LEN + 1] == TL_CTRL_SEC_INIT) {
+        if (rec[i].b[TL_OFF_TYPE] == TL_T_CTRL && !(rec[i].b[TL_OFF_FLAGS] & TL_F_SEC) && rec[i].b[TL_HDR_LEN + 1] == TL_CTRL_SEC_INIT) {
             init = rec[i];
             found = true;
         }
@@ -587,10 +588,10 @@ static void test_hw_ack(void)
 static int ex_seen;
 static bool hook_example(frame_t *f)
 {
-    static const uint8_t data[] = {0x7A, 0x04, 0x01, 0x71, 0x4C, 0x4D, 0x34, 0x12, 0x01, 0x01, 0x00,
-                                   0x80, 0xA7, 0x53, 0xBE, 0xE6, 0xAD, 0x66, 0xBA, 0x10, 0x96, 0x6A, 0x4D};
-    static const uint8_t ack[] = {0x7A, 0x04, 0x02, 0x10, 0x4C, 0x4D, 0x00, 0x00, 0x01, 0x00, 0x00,
-                                  0x41, 0x9E, 0x53, 0x81, 0xEB, 0x97, 0xCE, 0xE7, 0xE5, 0xBC, 0xAE};
+    static const uint8_t data[] = {0x01, 0x01, 0x51, 0x4C, 0x4D, 0x34, 0x12, 0x01, 0x01, 0x00,
+                                   0x5D, 0xCB, 0xD1, 0xFB, 0xD5, 0xCA, 0xD6, 0x3B, 0xD0, 0x9D, 0x54, 0xC3};
+    static const uint8_t ack[] = {0x01, 0x02, 0x10, 0x4C, 0x4D, 0x00, 0x00, 0x01, 0x00, 0x00,
+                                  0x06, 0xFD, 0x5F, 0x1C, 0x97, 0x06, 0xF6, 0x90, 0x52, 0x57};
     if (f->from == 0 && f->len == sizeof data && memcmp(f->b, data, sizeof data) == 0) ex_seen |= 1;
     if (f->from == 1 && f->len == sizeof ack && memcmp(f->b, ack, sizeof ack) == 0) ex_seen |= 2;
     return true;
@@ -618,6 +619,35 @@ static void test_spec_example(void)
     CHECK(DB.recv == 1 && DB.len == 3 && memcmp(DB.data, d, 3) == 0 && DA.res_delivered == 1);
 }
 
+static void test_counter_limit(void)
+{
+    printf("A session is replaced before the counter has advanced by 2^31 (spec 10.4)\n");
+    setup();
+    establish();
+    int ea = DA.established, eb = DB.established;
+    /* below the threshold: no new session, although the counter jumped (sends to other destinations) */
+    tl_test_ctr_add(0x6FFFFF00u);
+    CHECK(tl_send(MAC_B, "a", 1, &ACKD) == TL_OK);
+    run(20000);
+    CHECK(DB.recv == 1 && DA.res_delivered == 1 && DA.established == ea);
+    /* above it: the send still goes out, and a new session is set up */
+    tl_test_ctr_add(0x200u);
+    CHECK(tl_send(MAC_B, "b", 1, &ACKD) == TL_OK);
+    run(20000);
+    CHECK(DB.recv == 2 && DA.res_delivered == 2 && DA.established == ea + 1 && DB.established == eb + 1);
+    CHECK(tl_send(MAC_B, "c", 1, &ACKD) == TL_OK);
+    run(20000);
+    CHECK(DB.recv == 3 && DA.res_delivered == 3 && DA.established == ea + 1);
+    /* at the limit: the session is not used for sending any more */
+    tl_test_ctr_add(0x7FFFFF00u);
+    CHECK(tl_send(MAC_B, "d", 1, &ACKD) == TL_ERR_NOSESSION);
+    run(20000);
+    CHECK(DA.established == ea + 2);
+    CHECK(tl_send(MAC_B, "e", 1, &ACKD) == TL_OK);
+    run(20000);
+    CHECK(DB.recv == 4 && DA.res_delivered == 4);
+}
+
 int main(void)
 {
     test_spec_example();
@@ -637,6 +667,7 @@ int main(void)
     test_ha_and_pre();
     test_off();
     test_lost_handshake();
+    test_counter_limit();
     printf("%s: %d/%d checks passed\n", fails ? "FAIL" : "OK", checks - fails, checks);
     return fails ? 1 : 0;
 }

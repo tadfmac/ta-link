@@ -38,4 +38,5 @@
 #define tl_set_tack tlb_set_tack
 #define tl_timer_fire tlb_timer_fire
 #define tl_test_sec_force tlb_test_sec_force
+#define tl_test_ctr_add tlb_test_ctr_add
 #endif

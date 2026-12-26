@@ -3,7 +3,7 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ESP32 HAL for ta-link (working name) (spec 0.1.8, wire version 1; frame format in section 4 of draft-kodama-talink-00).
+ * ESP32 HAL for ta-link (working name) (spec 0.1.10, wire version 1; frame format in section 4 of draft-kodama-talink-00).
  *
  * Send: as an 802.11 action frame (vendor-specific, category 127) with esp_wifi_80211_tx.
  *   Address 1 is the destination (FF..FF if group addressed), Address 2 is our own address, Address 3 is our own
@@ -60,7 +60,8 @@
 #define FC_ACTION 0xd0
 #define CAT_VENDOR 127
 #define MACHDR 24
-#define PRE (MACHDR + 1 + 3) /* MAC header + category + identifier */
+#define ACT 5              /* category (1) + OI (3) + Protocol Number (1) */
+#define PRE (MACHDR + ACT) /* everything before the ta-link header */
 #define MAX_BODY 1400
 
 #if !defined(TL_NO_IRAM)
@@ -69,8 +70,8 @@
 #define TL_PFAST
 #endif
 
-/* ta-link identifier (spec 4.4; a local value, not registered with the IEEE) */
-static const uint8_t TL_OUI[3] = {0x32, 0x22, 0xe5};
+/* Category, OI, and Protocol Number (spec 4.4). The OI is provisional */
+static const uint8_t TL_ACT[ACT] = {CAT_VENDOR, TL_OI_0, TL_OI_1, TL_OI_2, TL_PROTOCOL};
 static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 /* Experimental (exp bit5): register the receive handler for category 127 actions with a non-public function of
@@ -213,8 +214,7 @@ static TL_PFAST int h_tx(void *ctx, const uint8_t dst[6], const uint8_t *body, s
      * measured on 2026-12-20), FF for group-addressed frames (the net80211 receive path does not accept
      * group-addressed frames whose Address 3 is not FF; confirmed on 2026-12-21) */
     memcpy(f + 16, bcast ? BCAST : H.mac, 6);
-    f[MACHDR] = CAT_VENDOR;
-    memcpy(f + MACHDR + 1, TL_OUI, 3);
+    memcpy(f + MACHDR, TL_ACT, ACT);
     /* The body has no destination field (the 6 bytes used up to 0.1.3 were removed) */
     memcpy(f + pre, body, len);
     /* The 802.11 sequence number (Sequence Control) is assigned randomly. This was tried on suspicion that number
@@ -343,7 +343,7 @@ static void h_get_mac(void *ctx, uint8_t mac[6])
 static uint32_t h_rand32(void *ctx)
 {
     (void)ctx;
-    /* A true random number while the radio is on (ta-link always runs with Wi-Fi started); also used for SEC */
+    /* A true random number while the radio is on (ta-link always runs with Wi-Fi started) */
     return esp_random();
 }
 
@@ -379,7 +379,7 @@ static TL_PFAST void on_promisc(void *buf, wifi_promiscuous_pkt_type_t type)
     const wifi_promiscuous_pkt_t *p = (const wifi_promiscuous_pkt_t *)buf;
     const uint8_t *f = p->payload;
     int n = (int)p->rx_ctrl.sig_len - 4; /* Exclude FCS */
-    if (n < PRE || f[0] != FC_ACTION || f[MACHDR] != CAT_VENDOR || memcmp(f + MACHDR + 1, TL_OUI, 3) != 0 ||
+    if (n < PRE || f[0] != FC_ACTION || memcmp(f + MACHDR, TL_ACT, ACT) != 0 ||
         (memcmp(f + 4, BCAST, 6) != 0 && memcmp(f + 4, H.mac, 6) != 0)) {
         if (H.opt.other_rx) H.opt.other_rx(p);
 #if TL_PROF
@@ -433,10 +433,10 @@ static TL_PFAST int on_action_normal(void *arg, void *hdr_v, uint8_t *act, uint8
     if (!hdr_v || !act || end <= act) return 0;
     const uint8_t *hdr = (const uint8_t *)hdr_v;
     size_t alen = (size_t)(end - act);
-    /* Category 127, 3-byte identifier, then the body. Destination is Address 1 */
-    const size_t before = 4u;
+    /* Category, OI, and Protocol Number, then the ta-link frame. Destination is Address 1 */
+    const size_t before = ACT;
     if (alen < before + TL_HDR_LEN) return 0;
-    if (act[0] != CAT_VENDOR || memcmp(act + 1, TL_OUI, 3) != 0) return 0;
+    if (memcmp(act, TL_ACT, ACT) != 0) return 0;
     const uint8_t *dst = hdr + 4;
     const uint8_t *b = act + before;
     size_t blen = alen - before;
@@ -470,8 +470,8 @@ static TL_PFAST int on_roc_rx(uint8_t *hdr, uint8_t *payload, size_t len, uint8_
     if (H.down) return 0;
     int64_t t = esp_timer_get_time();
     H.st.roc_rx_all++;
-    const size_t before = 4u; /* Category and OI. Destination is Address 1 */
-    if (len < before + TL_HDR_LEN || payload[0] != CAT_VENDOR || memcmp(payload + 1, TL_OUI, 3) != 0) return 0;
+    const size_t before = ACT; /* Category, OI, and Protocol Number. Destination is Address 1 */
+    if (len < before + TL_HDR_LEN || memcmp(payload, TL_ACT, ACT) != 0) return 0;
     const uint8_t *dst = hdr + 4;
     if (memcmp(dst, H.mac, 6) != 0 && memcmp(dst, BCAST, 6) != 0) return 0;
     H.st.roc_rx++;

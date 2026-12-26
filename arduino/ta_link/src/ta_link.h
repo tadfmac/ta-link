@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * ta-link (working name): core API of a thin transport over IEEE 802.11 vendor-specific action frames.
- * Implements specification 0.1.8 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
+ * Implements specification 0.1.10 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
  * Identifiers use the prefix tl_ / TL_.
  *
  * - C99. No operating system dependency. No dynamic memory allocation; table sizes are fixed at build time
@@ -33,11 +33,6 @@ extern "C" {
 #define TL_PROF 0
 #endif
 
-/* SEC (spec 10, authenticated encryption with Ascon-AEAD128). 0 removes it from the build. */
-#ifndef TL_SEC
-#define TL_SEC 1
-#endif
-
 /* ---- Build-time sizes (the upper layer can change them with -D) ---- */
 #ifndef TL_MAX_NODES
 #define TL_MAX_NODES 16 /* remembered peers (added peers and senders remembered for duplicate detection) */
@@ -54,30 +49,32 @@ extern "C" {
 #ifndef TL_MAX_PAYLOAD
 #define TL_MAX_PAYLOAD 250 /* maximum upper-layer data length */
 #endif
-#ifndef TL_SEC_MAX_PEERS
-#define TL_SEC_MAX_PEERS 8 /* peers that can use SEC at the same time (about 0.5 KB each) */
-#endif
 
 /* ---- Versions ---- */
 /* Version of this implementation (+0.0.1 with each release; independent of the specification version and the wire
  * version). TL_SPEC_VERSION is the specification version it implements. */
-#define TL_LIB_VERSION "0.1.1"
+#define TL_LIB_VERSION "0.1.2"
 #define TL_LIB_VERSION_MAJOR 0
 #define TL_LIB_VERSION_MINOR 1
-#define TL_LIB_VERSION_PATCH 1
-#define TL_SPEC_VERSION "0.1.8"
+#define TL_LIB_VERSION_PATCH 2
+#define TL_SPEC_VERSION "0.1.10"
 
 /* ---- Protocol values ---- */
 #define TL_VERSION 0x01 /* wire version 1 (spec 1.4, 4.5). Defined by the spec, independently of the specification
                          * version (TL_SPEC_VERSION). Receivers require an exact match. Not interoperable with the
-                         * frame format of specification 0.1.7 and earlier. */
+                         * frame formats of specification 0.1.8 and earlier. */
+/* Over 802.11 (spec 4.4), frames start with Category 127, the OI, and the Protocol Number, written by the HAL. */
+#define TL_OI_0 0x32 /* Organization Identifier 32:22:E5 (provisional) */
+#define TL_OI_1 0x22
+#define TL_OI_2 0xE5
+#define TL_PROTOCOL 0x01 /* Protocol Number of ta-link */
 #define TL_HDR_LEN 7
 /* Offsets of the header fields (spec 4.5) */
 #define TL_OFF_VERSION 0
 #define TL_OFF_TYPE 1
 #define TL_OFF_FLAGS 2
 #define TL_OFF_NET 3 /* 2 octets */
-#define TL_OFF_SEQ 5 /* 2 octets. Unprotected ACK frames: the first acknowledged sequence number (spec 4.8.2) */
+#define TL_OFF_SEQ 5 /* 2 octets. ACK frames: the first acknowledged sequence number (spec 4.8.2) */
 #define TL_NET_ANY 0xFFFF
 #define TL_BUSY_MAX_MS 1000 /* longest Busy duration (spec 8.4) */
 
@@ -86,25 +83,10 @@ typedef enum { TL_T_DATA = 1, TL_T_ACK = 2, TL_T_CTRL = 3 } tl_type_t;
 #define TL_F_TS 0x02
 #define TL_F_PA 0x04
 #define TL_F_RT 0x08
-#define TL_F_SEC 0x10 /* protected frame (spec 10) */
+#define TL_F_DISCARD 0x10 /* reserved; frames in which it is set are discarded (spec 4.6, 5) */
 #define TL_F_HA 0x40  /* link-assisted mode (spec 6.2): fast decision from the link-layer ACK; the receiver returns deferred, aggregated T-ACKs */
 #define TL_CTRL_CH_MOVE 0x01
 #define TL_CTRL_BUSY 0x02     /* "I cannot return acknowledgements for X ms" (spec 8.4) */
-#define TL_CTRL_SEC_INIT 0x03 /* spec 10.6 */
-#define TL_CTRL_SEC_RESP 0x04
-#define TL_CTRL_SEC_FIN 0x05
-
-/* SEC (spec 10) */
-#define TL_SEC_SUITE_ASCON_T64 0x01  /* Ascon-AEAD128, 8-octet tag (mandatory to implement) */
-#define TL_SEC_SUITE_ASCON_T128 0x02 /* Ascon-AEAD128, 16-octet tag */
-#define TL_SEC_FIELD_LEN 3           /* Session ID (1), Counter High (2) */
-#define TL_SEC_TAG_MAX 16
-#define TL_SEC_OVH_MAX (TL_SEC_FIELD_LEN + TL_SEC_TAG_MAX)
-#define TL_SEC_HS_WAIT_US 10000u      /* HS_WAIT */
-#define TL_SEC_HS_TRIES 4             /* HS_TRIES */
-#define TL_SEC_FIN_REP 2              /* FIN_REP */
-#define TL_SEC_HS_PENDING_US 1000000u /* HS_PENDING */
-#define TL_SEC_PREV_HOLD_US 1000000u  /* PREV_HOLD: the previous session is kept for receiving */
 
 #ifndef TL_HIST_N
 #define TL_HIST_N 8 /* bins of the "attempt on which the T-ACK arrived" distribution (the last bin is "or later") */
@@ -121,7 +103,6 @@ typedef enum {
     TL_ERR_SIZE = -4,
     TL_ERR_TX = -5, /* the HAL did not accept the frame */
     TL_ERR_NOPEER = -6,
-    TL_ERR_NOSESSION = -7, /* the peer requires protection and no SEC session is in effect yet (spec 10.3) */
 } tl_err_t;
 
 typedef enum {
@@ -142,8 +123,6 @@ typedef enum {
     TL_EV_TX_REFUSED,            /* arg: const uint32_t * (ms refused). Signalled by the HAL: the driver keeps refusing */
     TL_EV_PEER_RESTARTED,        /* arg: const tl_peer_ev_t *. The peer's epoch changed (the peer restarted) */
     TL_EV_PEER_BUSY,             /* arg: const tl_peer_busy_t *. The peer cannot return acknowledgements for X ms */
-    TL_EV_SEC_ESTABLISHED,       /* arg: const tl_sec_ev_t *. A SEC session took effect; protected sends are possible */
-    TL_EV_SEC_FAILED,            /* arg: const tl_sec_ev_t *. A handshake ended without a session */
 } tl_event_t;
 
 typedef struct {
@@ -162,13 +141,7 @@ typedef struct {
     uint16_t ms; /* 0 means "available again" */
 } tl_peer_busy_t;
 
-typedef struct {
-    uint8_t mac[6];
-    uint8_t session_id; /* the new session (ESTABLISHED), or 0 */
-    bool initiator;     /* this TLE was the initiator of the handshake */
-} tl_sec_ev_t;
-
-/* Per-peer statistics (spec 12): two sets, "since start" and "since connection". */
+/* Per-peer statistics (spec 11): two sets, "since start" and "since connection". */
 typedef struct {
     uint32_t sent; /* acknowledged sends started */
     uint32_t deliv, noack, expired, txfail;
@@ -182,15 +155,13 @@ typedef struct {
     uint64_t t_last_unresp_us; /* time of the last PEER_UNRESPONSIVE (0 = never) */
 } tl_peer_stats_t;
 
-/* Event log (spec 12). New entries overwrite the oldest. */
+/* Event log (spec 11). New entries overwrite the oldest. */
 typedef struct {
     uint64_t t_us;
     uint8_t ev;     /* tl_event_t */
     uint8_t mac[6]; /* the peer, for peer events; otherwise zero */
-    uint32_t val;   /* event-specific value (channel, microseconds, NO_ACK count, ms, session ID, ...) */
+    uint32_t val;   /* event-specific value (channel, microseconds, NO_ACK count, ms, ...) */
 } tl_log_entry_t;
-
-typedef enum { TL_SEC_OFF = 0, TL_SEC_HANDSHAKE, TL_SEC_ESTABLISHED } tl_sec_state_t;
 
 typedef struct {
     uint8_t inflight;      /* outstanding sends */
@@ -198,8 +169,6 @@ typedef struct {
     bool unresponsive;     /* PEER_UNRESPONSIVE was signalled and no T-ACK has arrived since */
     uint32_t tack_us;
     uint64_t last_seen_us; /* last time anything was received from the peer (0 = never) */
-    uint8_t sec_state;     /* tl_sec_state_t */
-    uint8_t sec_session;   /* current session ID (0 = none) */
 } tl_peer_info_t;
 
 typedef struct {
@@ -210,7 +179,6 @@ typedef struct {
     bool has_ts;
     uint32_t ts_us; /* sender time (if TS) */
     bool to_me;     /* individually addressed to this TLE (false: group addressed) */
-    bool sec;       /* the frame was protected (spec 10) */
 } tl_rx_info_t;
 
 typedef struct {
@@ -227,14 +195,6 @@ typedef struct {
     uint32_t tag;         /* returned unchanged in the result */
     bool ts;              /* include the Timestamp field */
 } tl_send_opt_t;
-
-/* Per-peer SEC settings (spec 10.2, 10.3). */
-typedef struct {
-    bool required;   /* false: protection off (the default) */
-    uint8_t suite;   /* TL_SEC_SUITE_*; 0 means TL_SEC_SUITE_ASCON_T64 */
-    uint8_t key_id;  /* Key ID of the long-term key */
-    uint8_t key[16]; /* long-term key; the core keeps a copy in RAM only */
-} tl_sec_opt_t;
 
 typedef struct {
     void (*on_recv)(const uint8_t src[6], const uint8_t *data, size_t len, const tl_rx_info_t *info, void *user);
@@ -262,8 +222,7 @@ typedef struct {
 } tl_config_t;
 
 typedef struct {
-    size_t max_payload;     /* without protection */
-    size_t max_payload_sec; /* with protection, suite 0x01 (0 if SEC is not built in) */
+    size_t max_payload;
     uint8_t window;
     uint8_t max_inflight;
     uint8_t max_nodes;
@@ -297,25 +256,14 @@ typedef struct {
     uint32_t full_pool;     /* refused: no free slot (including the reserved ones) */
     uint32_t busy_defer;    /* attempts deferred because the peer announced Busy */
     uint32_t peer_restart;  /* peer restarts (epoch changes) detected */
-    /* SEC (spec 10) */
-    uint32_t sec_tx, sec_rx;          /* protected frames sent and accepted */
-    uint32_t sec_hs_start, sec_hs_ok, sec_hs_fail; /* handshakes started, completed, failed (as initiator) */
-    uint32_t sec_resp_ok;             /* SEC Resp sent (as responder) */
-    uint32_t sec_auth_fail;           /* protected frames that failed verification */
-    uint32_t sec_no_session;          /* protected frames for which no session matched */
-    uint32_t sec_unprot_drop;         /* unprotected frames discarded from peers that require protection */
-    uint32_t sec_replay;              /* protected frames discarded as replays */
-    uint32_t sec_hs_ignored;          /* SEC Init/Resp ignored (unknown key, suite, or state) */
-    uint32_t sec_resp_bad;            /* SEC Resp whose confirmation did not match */
-    uint32_t sec_pre_hit, sec_pre_miss; /* protected frames processed with/without a precomputed initialization */
 } tl_stats_t;
 
 struct tl_hal;
 
-/* ---- API (spec 11) ---- */
+/* ---- API (spec 10) ---- */
 tl_err_t tl_init(const tl_config_t *cfg, const struct tl_hal *hal);
 tl_err_t tl_peer_add(const uint8_t mac[6]);
-/* Removes a peer: outstanding sends end with NO_ACK, SEC state is erased, statistics are kept. */
+/* Removes a peer: outstanding sends end with NO_ACK, statistics are kept. */
 tl_err_t tl_peer_del(const uint8_t mac[6]);
 /* dst NULL means group addressed (opt->ack is not allowed). opt NULL means no acknowledgement. */
 tl_err_t tl_send(const uint8_t *dst, const void *data, size_t len, const tl_send_opt_t *opt);
@@ -348,20 +296,8 @@ tl_err_t tl_peer_stats_reset(const uint8_t mac[6]);
  * of events since start (may be NULL). */
 size_t tl_event_log(tl_log_entry_t *out, size_t max, uint32_t *total);
 /* Announces "I cannot return acknowledgements for ms" (before a flash write, etc.; spec 8.4). Announce ms = 0
- * when done so that peers resume at once. repeat: number of transmissions (0: 2). Peers that require protection
- * receive an individually addressed, protected copy. */
+ * when done so that peers resume at once. repeat: number of transmissions (0: 2). */
 tl_err_t tl_announce_busy(uint16_t ms, uint8_t repeat);
-
-/* ---- SEC (spec 10) ---- */
-/* Sets protection for an added peer. opt NULL or opt->required false turns it off. When required, the core
- * starts a handshake; TL_EV_SEC_ESTABLISHED tells when protected sends are possible. Requires a HAL with rand32.
- * Returns TL_ERR_FULL if TL_SEC_MAX_PEERS peers already use SEC. */
-tl_err_t tl_peer_set_sec(const uint8_t mac[6], const tl_sec_opt_t *opt);
-/* Starts a new session with the peer (spec 10.6, "when the upper layer requests it"). */
-tl_err_t tl_sec_rekey(const uint8_t mac[6]);
-/* Precomputes Ascon initializations for frames whose nonce is predictable (spec 10.7, not normative).
- * Call it from an idle, low-priority context. Returns the number of initializations computed (0: nothing to do). */
-int tl_sec_idle(void);
 
 #ifdef __cplusplus
 }

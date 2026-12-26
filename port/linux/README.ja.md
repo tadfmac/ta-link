@@ -11,7 +11,7 @@ USB の無線ドングルを、mac80211 のモニタモードで使い、ta-link
 | `include/ta_link_linux.h` | API と、ドングルの表の型 |
 | `src/ta_link_linux.c` | HAL：radiotap＋802.11 のアクションフレームの注入（AF_PACKET）、受信（BPF でふるう）、timerfd、再帰的な mutex。受信とタイマーは 1 本のスレッド（epoll） |
 | `src/ta_link_linux_dongle.c` | **ドングルの表**（ドライバー名ごとの、モニタモードの作り方、送る速さの既定、Ack を返すか、確かめた結果）と、IF の準備・後片付け |
-| `tools/tl_linux_tool.c` | 道具 `tl-linux`（info、table、setup、restore、ping、listen、echo。SEC とリンク層の再送の選択肢） |
+| `tools/tl_linux_tool.c` | 道具 `tl-linux`（info、table、setup、restore、ping、listen、echo。リンク層の再送の選択肢） |
 | `tools/cap.py`、`who.py`、`acktest.py` | 調べるための Python（ta-link のフレームを数える、送り手の一覧、Ack の向きの確認） |
 
 ## ビルドと使い方（Linux の上で）
@@ -24,13 +24,11 @@ sudo ./build/tl-linux ping wlan1 13 4d4c <相手の MAC> 300 20 --tack 2000 --qu
 sudo ./build/tl-linux listen wlan1 13 4d4c 30
 sudo ./build/tl-linux echo wlan1 13 4d4c 60 --tack 2000     # ESP32 の tl_peer からの ping に答える
 sudo ./build/tl-linux ping wlan1 13 4d4c <tl_peer の MAC> 500 20 --tack 2000 --echo --quiet
-sudo ./build/tl-linux echo wlan1 13 4d4c 60 --peer <tl_peer の MAC> --sec <16 進 32 桁>   # SEC を使う
 sudo ./build/tl-linux restore wlan1           # managed に戻し、NetworkManager に戻す
 ```
 
 `ping`、`listen`、`echo` に共通の選択肢：`--hw-retries N`（相手宛てのフレームのリンク層の再送。0 = ドライバーに任せる、
--1 = 802.11 の ACK を求めない。-1 を勧める。下を見る）、`--peer MAC`（`listen` と `echo` の相手）、`--sec KEY`（その相手に、
-この長期の鍵で SEC を求める）、`--sec-tag 16`（組 0x02）、`--sec-keyid N`。`--sec` を付けた `ping` は、セッションができるまで最大 3 秒待ってから送る。
+-1 = 802.11 の ACK を求めない。-1 を勧める。下を見る）、`--peer MAC`（`listen` と `echo` の相手）。
 
 `ping` は、ACK を求める 1 バイトの DATA（0x00）を送り、`DELIVERED` までの時間を測ります。mimuz-link の上の層は 1 バイトのデータを捨てるので、動いている mimuz-link のブリッジにも送れます。
 
@@ -49,7 +47,6 @@ sudo ./build/tl-linux restore wlan1           # managed に戻し、NetworkManag
 
 ## 分かっていること・まだのこと
 
-- SEC（仕様の 10 章）：ESP32-C6 と確かめた（2026-12-23、`tl_peer` の `x` コマンド）。両方の組、両方の向き、鍵の違い（ハンドシェイクが失敗し、何も送られない）、通信中の鍵の取り替え。乱数は `getrandom()`（弱い値には落とさない）。
 
 - MT7612U（mt76x2u）：確かめ済み（2026-12-22、Raspberry Pi 4、カーネル 6.12.75）。
   - ブリッジ（ESP32-S3）への ping、300 回、20 ms 間隔、`--tack 2000`：

@@ -40,10 +40,8 @@ typedef struct tl_hal {
     uint8_t (*get_channel)(void *ctx);
     void (*get_mac)(void *ctx, uint8_t mac[6]);
     size_t max_body; /* longest body the HAL can send */
-    /* Random values. Used for the epoch, the T-ACK wait jitter, and SEC (spec 10). Optional without SEC: if NULL,
-     * the core derives a weak seed from the time and the MAC address. Required for SEC: the values must be
-     * suitable for cryptographic use (e.g. esp_random() with the radio on, getrandom()); tl_peer_set_sec()
-     * refuses to enable protection without it. */
+    /* Random values for the epoch, the first sequence number, and the T-ACK wait jitter. Optional: if NULL, the core
+     * derives a weak seed from the time and the MAC address. */
     uint32_t (*rand32)(void *ctx);
 } tl_hal_t;
 

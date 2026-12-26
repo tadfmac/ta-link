@@ -261,8 +261,8 @@ static void t_rx(void)
         tl_input(PEER, BC, old, sizeof old, -50, t_now);
         CHECK(n_recv == 7);
     }
-    /* A protected frame from a peer without SEC (and group addressed) is discarded */
-    n = mk(b, TL_T_DATA, TL_F_SEC, 0x1234, 9, "a", 1); tl_input(PEER, BC, b, n, -50, t_now);
+    /* A frame with the reserved flag 0x10 is discarded (spec 5, check 3) */
+    n = mk(b, TL_T_DATA, TL_F_DISCARD, 0x1234, 9, "a", 1); tl_input(PEER, BC, b, n, -50, t_now);
     CHECK(n_recv == 7);
     n = mk(b, TL_T_DATA, 0, 0x1234, 9, "a", 1); tl_input(PEER, BC, b, n, -50, t_now);
     CHECK(n_recv == 8);
@@ -822,6 +822,54 @@ static void t_review(void)
     CHECK(lock_depth == 0);
 }
 
+/* The example frames of the specification (Appendix A), including the octets that the HAL puts before the header */
+static void t_examples(void)
+{
+    printf("Example frames of the specification (Appendix A)\n");
+    static const uint8_t PFX[5] = {127, TL_OI_0, TL_OI_1, TL_OI_2, TL_PROTOCOL};
+    static const uint8_t DATA[] = {0x7F, 0x32, 0x22, 0xE5, 0x01, 0x01, 0x01, 0x41, 0x4C, 0x4D, 0x34, 0x12, 0x5A, 0x90, 0x3C, 0x64};
+    static const uint8_t ACK[] = {0x7F, 0x32, 0x22, 0xE5, 0x01, 0x01, 0x02, 0x00, 0x4C, 0x4D, 0x34, 0x12, 0x35, 0x12};
+    static const uint8_t BUSY[] = {0x7F, 0x32, 0x22, 0xE5, 0x01, 0x01, 0x03, 0x00, 0x4C, 0x4D, 0x36, 0x12, 0x5A, 0x02, 0x0E, 0x00};
+    CHECK(memcmp(PFX, DATA, 5) == 0 && memcmp(PFX, ACK, 5) == 0 && memcmp(PFX, BUSY, 5) == 0);
+    tl_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.net_id = 0x4D4C;
+    cfg.hw_ack = true;
+    cfg.no_jitter = true;
+    cfg.cb.on_recv = cb_recv;
+    cfg.cb.on_event = cb_event;
+    ntx = n_recv = n_event = 0;
+    tl_init(&cfg, &HAL);
+    tl_peer_add(PEER);
+    /* Receive: the DATA example and the next one; the aggregated T-ACK must equal the ACK example */
+    uint8_t b[sizeof DATA];
+    memcpy(b, DATA, sizeof b);
+    tl_input(PEER, ME, b + 5, sizeof b - 5, -50, t_now);
+    CHECK(n_recv == 1 && last_len == 3 && memcmp(last_data, DATA + 13, 3) == 0);
+    b[10]++; /* sequence 0x1235 */
+    tl_input(PEER, ME, b + 5, sizeof b - 5, -50, t_now);
+    CHECK(n_recv == 2 && ntx == 0);
+    t_now += 3000;
+    tl_timer_fire();
+    CHECK(ntx == 1 && txq[0].len == sizeof ACK - 5 && memcmp(txq[0].b, ACK + 5, sizeof ACK - 5) == 0);
+    /* The Busy example is understood */
+    tl_input(PEER, BC, BUSY + 5, sizeof BUSY - 5, -50, t_now);
+    CHECK(n_event == 1 && last_ev == TL_EV_PEER_BUSY);
+    /* Send: equal to the examples except for the sequence number and the epoch, which are random at each start */
+    tl_input(PEER, ME, b + 5, sizeof b - 5, -50, t_now); /* clears Busy (a duplicate; queues a T-ACK) */
+    t_now += 3000;
+    tl_timer_fire();
+    ntx = 0;
+    tl_send_opt_t o = {.ack = true, .retries = 3, .tag = 1};
+    CHECK(tl_send(PEER, DATA + 13, 3, &o) == TL_OK);
+    CHECK(ntx == 1 && txq[0].len == sizeof DATA - 5);
+    CHECK(memcmp(txq[0].b, DATA + 5, 5) == 0 && memcmp(txq[0].b + 8, DATA + 13, 3) == 0);
+    ntx = 0;
+    CHECK(tl_announce_busy(14, 1) == TL_OK);
+    CHECK(ntx == 1 && txq[0].len == sizeof BUSY - 5);
+    CHECK(memcmp(txq[0].b, BUSY + 5, 5) == 0 && memcmp(txq[0].b + 8, BUSY + 13, 3) == 0);
+}
+
 int main(void)
 {
     t_bcast();
@@ -843,6 +891,7 @@ int main(void)
     t_pstats();
     t_hwack();
     t_review();
+    t_examples();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

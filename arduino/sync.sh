@@ -14,9 +14,7 @@ I="$D/.."
 S="$D/ta_link/src"
 mkdir -p "$S"
 cp "$I/core/include/ta_link.h" "$I/core/include/ta_link_hal.h" "$I/core/src/ta_link.c" "$S/"
-cp "$I/core/include/tl_ascon.h" "$I/core/src/tl_ascon.c" "$S/"
 cp "$I/port/esp32/ta_link/include/ta_link_esp32.h" "$I/port/esp32/ta_link/ta_link_esp32.c" "$S/"
-# Copies from older versions that are no longer part of the library (the mimuz-link MLTL_CRYPT prototype now uses
-# the core SEC with tl_ascon)
-rm -f "$S/ascon_aead128.h" "$S/ascon_aead128.c"
+# Copies from older versions that are no longer part of the library (authenticated encryption)
+rm -f "$S/ascon_aead128.h" "$S/ascon_aead128.c" "$S/tl_ascon.h" "$S/tl_ascon.c"
 echo "synced to $S"

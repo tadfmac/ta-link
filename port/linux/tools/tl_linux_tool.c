@@ -22,9 +22,7 @@
  *            --echo (ping payload is 'P' + number; also measure the round trip to the peer's 'E' reply. Peer is tl_peer)
  *            --hw-retries N (link-layer retries of individually addressed frames: 0 = driver default, -1 = no 802.11 ACK
  *                            requested, 1-15 = radiotap DATA_RETRIES)
- *            --peer MAC (listen/echo: add this peer; needed for --sec)
- *            --sec KEY (32 hex digits: require SEC with this long-term key for the peer; spec section 10)
- *            --sec-tag 16 (suite 0x02 with a 16-octet tag; default suite 0x01, 8 octets)  --sec-keyid N (default 1)
+ *            --peer MAC (listen/echo: add this peer)
  *
  * Run as root (for AF_PACKET, iw and SCHED_FIFO).
  */
@@ -58,7 +56,7 @@ static void usage(void)
             "  tl-linux ping <if> <ch> <net-hex> <dst-mac> [count] [interval-ms] [--rate N] [--rt P] [--retries N] [--tack US] [--setup] [--quiet]\n"
             "  tl-linux listen <if> <ch> <net-hex> [seconds] [--rate N] [--rt P] [--setup]\n"
             "  tl-linux echo <if> <ch> <net-hex> [seconds] [--rate N] [--rt P] [--setup]\n"
-            "  common: [--hw-retries N] [--peer MAC] [--sec KEY32HEX] [--sec-tag 8|16] [--sec-keyid N]\n", TL_VERSION);
+            "  common: [--hw-retries N] [--peer MAC]\n", TL_VERSION);
 }
 
 static const char *state_name(tl_linux_dongle_state_t s)
@@ -85,8 +83,6 @@ static uint64_t *g_tsend;
 static uint32_t *g_echo_us;
 static long g_count;
 static uint32_t g_echo_n, g_rx_p, g_replied;
-static volatile int g_sec_up, g_sec_fail;
-static uint32_t g_rx_sec, g_rx_plain;
 
 static void on_result(uint32_t tag, tl_result_t r, const tl_tx_info_t *info, void *user)
 {
@@ -113,8 +109,6 @@ static void on_recv(const uint8_t src[6], const uint8_t *d, size_t n, const tl_r
         }
         return;
     }
-    if (info->sec) g_rx_sec++;
-    else g_rx_plain++;
     if (g_echo_mode && n >= 1 && d[0] == 'P') {
         uint8_t b[64];
         size_t m = n < sizeof(b) ? n : sizeof(b);
@@ -136,15 +130,6 @@ static void on_recv(const uint8_t src[6], const uint8_t *d, size_t n, const tl_r
 static void on_event(tl_event_t ev, const void *arg, void *user)
 {
     (void)user;
-    if (ev == TL_EV_SEC_ESTABLISHED || ev == TL_EV_SEC_FAILED) {
-        const tl_sec_ev_t *a = (const tl_sec_ev_t *)arg;
-        if (ev == TL_EV_SEC_ESTABLISHED) g_sec_up++;
-        else g_sec_fail++;
-        printf("event %s %02x:%02x:%02x:%02x:%02x:%02x session=0x%02x %s\n", ev == TL_EV_SEC_ESTABLISHED ? "SEC_ESTABLISHED" : "SEC_FAILED",
-               a->mac[0], a->mac[1], a->mac[2], a->mac[3], a->mac[4], a->mac[5], a->session_id, a->initiator ? "initiator" : "responder");
-        fflush(stdout);
-        return;
-    }
     if ((ev == TL_EV_PEER_RESTARTED || ev == TL_EV_PEER_UNRESPONSIVE || ev == TL_EV_PEER_RESPONSIVE) && arg) {
         const uint8_t *m = ((const tl_peer_ev_t *)arg)->mac;
         printf("event %d %02x:%02x:%02x:%02x:%02x:%02x\n", (int)ev, m[0], m[1], m[2], m[3], m[4], m[5]);
@@ -153,19 +138,7 @@ static void on_event(tl_event_t ev, const void *arg, void *user)
     printf("event %d\n", (int)ev);
 }
 
-static int parse_key(const char *s, uint8_t k[16])
-{
-    if (strlen(s) != 32) return -1;
-    for (int i = 0; i < 16; i++) {
-        unsigned v;
-        if (sscanf(s + 2 * i, "%2x", &v) != 1) return -1;
-        k[i] = (uint8_t)v;
-    }
-    return 0;
-}
-
-/* Waits up to ms milliseconds, calling tl_sec_idle() so that the next protected frames find a precomputed
- * initialization (spec 10.7). */
+/* Waits up to ms milliseconds, or until a signal. */
 static void idle_wait(long ms)
 {
     struct timespec t0, t;
@@ -174,7 +147,7 @@ static void idle_wait(long ms)
         clock_gettime(CLOCK_MONOTONIC, &t);
         long el = (t.tv_sec - t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) / 1000000L;
         if (el >= ms || g_stop) break;
-        if (tl_sec_idle() == 0) usleep(200);
+        usleep(1000);
     }
 }
 
@@ -201,11 +174,6 @@ static void print_stats(void)
            s.rx_ack_nomatch);
     printf("hal : rx_frames=%u rx_tl=%u not_me=%u own=%u bad=%u tx_ok=%u tx_err=%u(errno %d) timer=%u\n", h.rx_frames, h.rx_tl,
            h.rx_not_me, h.rx_own, h.rx_bad, h.tx_ok, h.tx_err, h.tx_last_errno, h.timer_fires);
-    if (s.sec_tx || s.sec_rx || s.sec_hs_start || s.sec_resp_ok)
-        printf("sec : tx=%u rx=%u auth_fail=%u replay=%u unprot_drop=%u no_session=%u hs=%u/%u/%u resp=%u pre=%u/%u"
-               " rx_data sec/plain=%u/%u\n",
-               s.sec_tx, s.sec_rx, s.sec_auth_fail, s.sec_replay, s.sec_unprot_drop, s.sec_no_session, s.sec_hs_start,
-               s.sec_hs_ok, s.sec_hs_fail, s.sec_resp_ok, s.sec_pre_hit, s.sec_pre_miss, g_rx_sec, g_rx_plain);
 }
 
 int main(int argc, char **argv)
@@ -251,10 +219,6 @@ int main(int argc, char **argv)
     cfg.net_id = net;
     int retries = 3;
     bool quiet = false, echo = false, has_peer = is_ping;
-    tl_sec_opt_t so_sec;
-    memset(&so_sec, 0, sizeof(so_sec));
-    so_sec.suite = TL_SEC_SUITE_ASCON_T64;
-    so_sec.key_id = 1;
     for (; ai < argc; ai++) {
         const char *a = argv[ai];
         if (strcmp(a, "--rate") == 0 && ai + 1 < argc) o.tx_rate_500k = (uint8_t)atoi(argv[++ai]);
@@ -268,12 +232,7 @@ int main(int argc, char **argv)
         else if (strcmp(a, "--peer") == 0 && ai + 1 < argc) {
             if (parse_mac(argv[++ai], dst) != 0) { fprintf(stderr, "malformed MAC: %s\n", argv[ai]); return 2; }
             has_peer = true;
-        } else if (strcmp(a, "--sec") == 0 && ai + 1 < argc) {
-            if (parse_key(argv[++ai], so_sec.key) != 0) { fprintf(stderr, "--sec needs 32 hex digits\n"); return 2; }
-            so_sec.required = true;
-        } else if (strcmp(a, "--sec-tag") == 0 && ai + 1 < argc)
-            so_sec.suite = atoi(argv[++ai]) == 16 ? TL_SEC_SUITE_ASCON_T128 : TL_SEC_SUITE_ASCON_T64;
-        else if (strcmp(a, "--sec-keyid") == 0 && ai + 1 < argc) so_sec.key_id = (uint8_t)atoi(argv[++ai]);
+        }
         else if (n1 < 0) n1 = atol(a);
         else if (n2 < 0) n2 = atol(a);
         else { usage(); return 2; }
@@ -283,18 +242,9 @@ int main(int argc, char **argv)
     cfg.cb.on_event = on_event;
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
-    if (so_sec.required && !has_peer) { fprintf(stderr, "--sec needs a peer (ping destination or --peer)\n"); return 2; }
     int e = tl_linux_init(&o, &cfg);
     if (e) { fprintf(stderr, "init failed (%s)\n", strerror(-e)); return 1; }
     if (has_peer) tl_peer_add(dst);
-    if (so_sec.required) {
-        tl_err_t se = tl_peer_set_sec(dst, &so_sec);
-        if (se != TL_OK) { fprintf(stderr, "tl_peer_set_sec failed %d\n", (int)se); tl_linux_deinit(); return 1; }
-        if (is_ping) { /* wait for the session (the peer may also start it) */
-            for (int i = 0; i < 300 && !g_sec_up && !g_stop; i++) idle_wait(10);
-            if (!g_sec_up) printf("no SEC session yet (sends are refused until one is set up)\n");
-        }
-    }
 
     if (is_listen) {
         long sec = n1 > 0 ? n1 : 10;

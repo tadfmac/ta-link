@@ -41,7 +41,7 @@ typedef struct {
     uint32_t refuse_ms;           /* TL_EV_TX_REFUSED if the driver keeps refusing to send for this time. 0 = 1000 */
     bool sys_seq;                 /* For comparison: let the driver assign the 802.11 sequence number (by default the HAL assigns a random one) */
     uint8_t exp;                  /* Switches for the receive path etc. (the frame format does not change; all of them send/receive in the
-                                   * format of spec 0.1.8, wire version 1).
+                                   * format of spec 0.1.10, wire version 1).
                                    * bit1: receive with the ROC receive function. bit2: send with action_tx_req (experimental; does not work).
                                    * bit4: do not enable promiscuous mode (combine with bit1).
                                    * bit5: receive through the normal STA receive path (a non-public net80211 function) (mimuz-link default).

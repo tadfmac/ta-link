@@ -57,8 +57,8 @@ while time.time() < t_end:
     oi = bytes(body[1:4])
     if oi == b"\x32\x22\xe5":
         kind = "ta-link"
-        if len(body) > 8:
-            types[(body[4], body[5], body[7] | body[8] << 8)] += 1  # version, type, net
+        if len(body) > 9 and body[4] == 1:  # Protocol Number 1 = ta-link
+            types[(body[5], body[6], body[8] | body[9] << 8)] += 1  # version, type, net
     elif oi == b"\x18\xfe\x34":
         kind = "esp-now"
     else:

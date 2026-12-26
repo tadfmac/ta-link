@@ -8,7 +8,7 @@
 # (NL80211_CMD_FRAME and REGISTER_FRAME). Speaks generic netlink directly, without libnl.
 #
 #   sudo python3 nl80211_probe.py <if> <freq> listen <seconds>
-#       Register for reception of ta-link frames (Action, 7F 32 22 E5) and count what is received.
+#       Register for reception of ta-link frames (Action, 7F 32 22 E5 01) and count what is received.
 #       Meanwhile, stay on freq with remain-on-channel (disable with --no-roc).
 #   sudo python3 nl80211_probe.py <if> <freq> ping <dst-mac> <net-hex> <count> <interval-ms>
 #       Send ta-link DATA frames that request an ACK (1 byte, 0x00), and measure the transmit status
@@ -119,11 +119,11 @@ def main():
         dev_attr = attr(A_WDEV, struct.pack("<Q", wdev))
     nl = NL()
     fam = nl.fam
-    for match in (bytes([0x7F, 0x32, 0x22, 0xE5]), bytes([0x04, 0x09, 0x32, 0x22, 0xE5])):
+    for match in (bytes([0x7F, 0x32, 0x22, 0xE5, 0x01]), bytes([0x04, 0x09, 0x32, 0x22, 0xE5, 0x01])):
         e, _ = nl.request(fam, CMD_REGISTER_FRAME, [dev_attr, attr(A_FRAME_TYPE, struct.pack("<H", 0x00D0)), attr(A_FRAME_MATCH, match)])
         print("register frame %s: %s" % (match.hex(), "OK" if e == 0 else "error %d (%s)" % (e, os.strerror(-e))))
     PUB = "--public" in opts
-    PFX = bytes([0x04, 0x09, 0x32, 0x22, 0xE5]) if PUB else bytes([0x7F, 0x32, 0x22, 0xE5])
+    PFX = bytes([0x04, 0x09, 0x32, 0x22, 0xE5, 0x01]) if PUB else bytes([0x7F, 0x32, 0x22, 0xE5, 0x01])
     roc_ms = 1000
     t_roc = 0
 
@@ -147,9 +147,9 @@ def main():
         t = time.monotonic()
         if cmd == CMD_FRAME and A_FRAME in at:
             f = at[A_FRAME]
-            off = 28 if f[24:28] == b"\x7f\x32\x22\xe5" else (29 if f[24:29] == b"\x04\x09\x32\x22\xe5" else 0)
-            if off and len(f) >= off + 8:
-                kind = ("cat127" if off == 28 else "pub0409") + " type%02x" % f[off + 2]
+            off = 29 if f[24:29] == b"\x7f\x32\x22\xe5\x01" else (30 if f[24:30] == b"\x04\x09\x32\x22\xe5\x01" else 0)
+            if off and len(f) >= off + 7:
+                kind = ("cat127" if off == 29 else "pub0409") + " type%02x" % f[off + 1]
                 rx[(mac(f[10:16]), mac(f[4:10]), kind)] += 1
                 if A_RX_SIGNAL_DBM in at:
                     rx_rssi.append(struct.unpack("<i", at[A_RX_SIGNAL_DBM][:4])[0])
@@ -212,7 +212,7 @@ def main():
                 for t, k, info in events:
                     if k == "txs" and info[0] == cookie and ack is None:
                         ack, t_txs = info[1], t
-                    if k == "rx" and t_tack is None and info[10:16] == dst and info[30 if PUB else 29] == 0x02:
+                    if k == "rx" and t_tack is None and info[10:16] == dst and info[31 if PUB else 30] == 0x02:
                         t_tack = t
             res.append((e, t_req - t0, ack, (t_txs - t0) if t_txs else None, (t_tack - t0) if t_tack else None))
             time.sleep(ivl)

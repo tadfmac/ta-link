@@ -11,7 +11,7 @@ A HAL that sends and receives ta-link frames with a USB Wi-Fi dongle in mac80211
 | `include/ta_link_linux.h` | API, and the types of the dongle table |
 | `src/ta_link_linux.c` | HAL: injection of radiotap + 802.11 Action frames (AF_PACKET), reception (filtered by BPF), timerfd, a recursive mutex. Reception and the timer run in one thread (epoll) |
 | `src/ta_link_linux_dongle.c` | **The dongle table** (per driver name: how to create monitor mode, the default TX rate, whether it returns Acks, test results), and preparing and restoring the interface |
-| `tools/tl_linux_tool.c` | The tool `tl-linux` (info, table, setup, restore, ping, listen, echo; options for SEC and link-layer retries) |
+| `tools/tl_linux_tool.c` | The tool `tl-linux` (info, table, setup, restore, ping, listen, echo; an option for link-layer retries) |
 | `tools/cap.py`, `who.py`, `acktest.py` | Python scripts for investigation (count ta-link frames, list senders, check the direction of Acks) |
 
 ## Building and using it (on Linux)
@@ -24,14 +24,12 @@ sudo ./build/tl-linux ping wlan1 13 4d4c <MAC of the peer> 300 20 --tack 2000 --
 sudo ./build/tl-linux listen wlan1 13 4d4c 30
 sudo ./build/tl-linux echo wlan1 13 4d4c 60 --tack 2000     # answer pings from tl_peer on an ESP32
 sudo ./build/tl-linux ping wlan1 13 4d4c <MAC of tl_peer> 500 20 --tack 2000 --echo --quiet
-sudo ./build/tl-linux echo wlan1 13 4d4c 60 --peer <MAC of tl_peer> --sec <32 hex digits>   # the same with SEC
 sudo ./build/tl-linux restore wlan1           # back to managed, and back to NetworkManager
 ```
 
 Options common to `ping`, `listen` and `echo`: `--hw-retries N` (link-layer retries of individually addressed frames:
 0 = driver default, -1 = no 802.11 ACK requested; -1 is recommended, see below), `--peer MAC` (the peer for `listen`
-and `echo`), `--sec KEY` (require SEC with this long-term key for the peer), `--sec-tag 16` (suite 0x02),
-`--sec-keyid N`. With `--sec`, `ping` waits up to 3 s for the session before sending.
+and `echo`).
 
 `ping` sends 1-octet DATA (0x00) requesting an ACK and measures the time until `DELIVERED`. The mimuz-link layer above discards 1-octet data, so it can also be sent to a running mimuz-link bridge.
 
@@ -50,7 +48,6 @@ and `echo`), `--sec KEY` (require SEC with this long-term key for the peer), `--
 
 ## Known facts and open items
 
-- SEC (specification Section 10): tested with an ESP32-C6 (2026-12-23, `tl_peer` with the `x` command): both suites, both directions, a wrong key (the handshake fails and nothing is sent), and rekeying during traffic. Random values come from `getrandom()` (never a weak fallback).
 - MT7612U (mt76x2u): tested (2026-12-22, Raspberry Pi 4, kernel 6.12.75).
   - Ping to the bridge (ESP32-S3), 300 times, 20 ms apart, `--tack 2000`:
 

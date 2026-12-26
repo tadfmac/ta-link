@@ -11,28 +11,31 @@ ta-link is a low-latency, connectionless transport for short-range radio links. 
 Today the frames are carried in IEEE 802.11 vendor-specific Action frames. Devices talk directly, without an access point, a connection, or an IP stack.
 
 - Specification: [draft-kodama-talink-00](https://tadfmac.github.io/ta-link-spec-draft/) (English, with a Japanese translation), source in [tadfmac/ta-link-spec-draft](https://github.com/tadfmac/ta-link-spec-draft). Section numbers below refer to it.
-- Status: **experimental**. The API, the wire format, and the name may still change. Both HALs have been tested against each other, but no independently written implementation exists yet.
+- Status: **experimental**. The API, the wire format, and the name may still change. Release 0.1.2 has passed the unit tests and builds, but **has not been tested on hardware yet**. Release 0.1.1 was tested between the two HALs. No independently written implementation exists yet.
 - An application on top: [mimuz-link](https://github.com/mimuz/mimuz-link) (low-latency MIDI) can use ta-link instead of ESP-NOW.
 
 ## Versions
 
 | Implementation | Specification | Wire version (`TL_VERSION`) |
 |---|---|---|
-| 0.1.1 | 0.1.8 | 1 |
+| 0.1.2 | 0.1.10 | 1 (with the Protocol Number) |
+| 0.1.1 | 0.1.8 | 1 (without it) |
 | 0.1.0 | 0.1.6 | 4 |
 
-0.1.1 and 0.1.0 use different frame formats and do not interoperate: update all devices together. The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8).
+These releases use different frame formats and do not interoperate: update all devices together. From 0.1.2, frames carry a Protocol Number after the identifier (specification, Section 4.4). The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8). It stayed 1 when the Protocol Number was added, so the wire version alone does not tell 0.1.1 from 0.1.2.
+
+Releases 0.1.0 and 0.1.1 also contained an optional authenticated encryption (SEC), which specification 0.1.10 and this implementation no longer have. Do not use it from the older releases. ta-link does not protect data: an upper layer that needs protection has to provide it.
 
 The three numbers are independent.
 
-- The implementation version goes up by 0.0.1 with each release, whatever the size of the change. It does not tell whether releases are compatible: check the wire version in the table above.
+- The implementation version goes up by 0.0.1 with each release, whatever the size of the change. It does not tell whether releases are compatible: see the table above.
 - The specification version changes when its text changes. A text-only change of the specification does not require a new implementation release.
-- The wire version is the value in each frame. Receivers accept only an exact match, so devices interoperate only if their wire versions are equal.
+- The wire version is the value in each frame. Receivers accept only an exact match, so devices with different wire versions do not interoperate.
 
-The core, both HALs, and the Arduino library share one version and one tag (`v0.1.1`). The code defines all three numbers:
+The core, both HALs, and the Arduino library share one version and one tag (`v0.1.2`). The code defines all three numbers:
 
-- `TL_LIB_VERSION` ("0.1.1");
-- `TL_SPEC_VERSION` ("0.1.8");
+- `TL_LIB_VERSION` ("0.1.2");
+- `TL_SPEC_VERSION` ("0.1.10");
 - `TL_VERSION` (0x01).
 
 `tl-linux` prints them in its usage text. The example `tl_peer` prints them for the `m` command.
@@ -44,12 +47,11 @@ The core, both HALs, and the Arduino library share one version and one tag (`v0.
 | `core/include/ta_link.h` | API for the upper layer (`tl_*`) |
 | `core/include/ta_link_hal.h` | Boundary between the core and the radio (HAL). Independent of the PHY |
 | `core/src/ta_link.c` | The core. C99, no OS dependence, no dynamic memory |
-| `core/include/tl_ascon.h`, `core/src/tl_ascon.c` | Ascon-AEAD128 and Ascon-CXOF128 (NIST SP 800-232) for SEC |
 | `core/test/` | Unit tests on a PC with a fake HAL (`make`) |
 | `port/esp32/ta_link/` | ESP-IDF component (core + ESP32 HAL) |
 | `port/linux/` | Linux HAL (USB Wi-Fi adapters in mac80211 monitor mode with injection) and the tool `tl-linux`. See [port/linux/README.md](port/linux/README.md) |
 | `arduino/` | Arduino library made from the core and the ESP32 HAL (`sync.sh` copies the files into `ta_link/src`) |
-| `examples/tl_peer/` | Arduino sketch for an ESP32: ping, echo, statistics, and SEC, controlled from the serial console. Used to test against `tl-linux` |
+| `examples/tl_peer/` | Arduino sketch for an ESP32: ping, echo, and statistics, controlled from the serial console. Used to test against `tl-linux` |
 
 ## Getting started
 
@@ -60,13 +62,7 @@ cd core/test
 make
 ```
 
-This builds and runs:
-
-- the core tests, with and without SEC (`TL_SEC=0`);
-- the Ascon known-answer tests;
-- the SEC tests, with two cores in one program.
-
-The SEC tests also check that the core produces the protected example frames of the specification (Appendix A) byte for byte.
+This builds and runs the core tests.
 
 ### ESP32 with ESP-IDF
 
@@ -128,21 +124,6 @@ Only some USB Wi-Fi adapters work; see the table in [port/linux/README.md](port/
 - `tl_peer_del()` only makes the peer evictable again. What is remembered about it (statistics, duplicate record) is kept.
 - On ESP32 the reception, acknowledgement, and retransmission paths are placed in IRAM (`TL_NO_IRAM` disables it).
 
-### SEC (Section 10)
-
-Optional authenticated encryption per peer, off by default. `TL_SEC=0` removes it at build time.
-
-| Item | Implementation |
-|---|---|
-| Enable | Call `tl_peer_set_sec(mac, &opt)` with `opt.required = true`. Give the suite (`TL_SEC_SUITE_ASCON_T64` = 0x01, mandatory; or `TL_SEC_SUITE_ASCON_T128` = 0x02), the key ID, and the 16-octet long-term key. Requirements: the peer was added with `tl_peer_add()`, and the HAL provides `rand32` (random values suitable for cryptographic use). Up to `TL_SEC_MAX_PEERS` (default 8) peers |
-| Handshake | SEC Init / Resp / Fin (CTRL 0x03 to 0x05). It starts when protection is enabled, when a send finds no session, when a protected frame with an unknown session arrives, and on `tl_sec_rekey()`. If SEC Inits cross, the lower MAC address stays the initiator. Events: `TL_EV_SEC_ESTABLISHED` and `TL_EV_SEC_FAILED` |
-| Protected frames | Individually addressed DATA, ACK, and CTRL. Busy and Channel move are also sent as protected copies to each peer with a session. Group addressed frames are not protected |
-| Sending without a session | `tl_send()` to a peer that requires protection returns `TL_ERR_NOSESSION`. It never falls back to unprotected frames |
-| Receiving | Unprotected frames from a peer that requires protection are discarded. Exceptions: group addressed DATA (delivered with `tl_rx_info_t.sec = false`) and SEC Init / Resp. Replays are discarded (32-bit counter; ACKs must increase) |
-| Rekeying | After a new session takes effect, both sides keep the previous session for receiving for PREV_HOLD (1 s). This way, retransmissions of frames sent before the change are still accepted. A new session is started before the counter can repeat |
-| Precomputation | `tl_sec_idle()` computes in advance the Ascon initialization for the next expected frames. Call it from a low-priority task. The result is used only if the nonce matches |
-| Limits | `tl_get_limits()` reports `max_payload_sec` |
-
 ## ESP32
 
 The specification contains no HAL and does not depend on any chip. Things specific to ESP32 are written here and in `port/esp32/`.
@@ -172,7 +153,7 @@ The ta-link build of mimuz-link uses these settings.
 - **Clock:** on ESP32-C6, the `esp_timer` time was seen to go back, by about 2,900 s and about 340 s. The HAL calls the core every 50 ms from a FreeRTOS timer (Section 8.1).
 - **Stalls:** flash writes and erases on ESP32-C6 stall for up to 14 ms. The reception, acknowledgement, and retransmission functions are placed in IRAM.
 - **Transmit refusal:** the HAL's recovery function, `tl_esp32_restart_wifi(full)`, records the free heap before and after. `tl_esp32_pause()` stops sending and receiving. If the driver keeps refusing to send, the HAL emits `TL_EV_TX_REFUSED` (`opt.refuse_ms`, default 1 s; Section 8.5).
-- **Random values:** `esp_random()`, which is a true random number while the radio is on (needed for SEC).
+- **Random values:** `esp_random()`, which is a true random number while the radio is on.
 
 ### Pinned versions and chips
 
@@ -200,7 +181,6 @@ This is a limitation of the ESP32 implementation, not of the protocol. The recei
 ## Not done yet
 
 - **Waiting after a restart (Section 7):** after a start, a device must not send until T_BACKSTOP (30 ms) has passed since the last frame of the previous start. The core does not enforce this. An ESP32 meets it anyway, because rebooting takes hundreds of milliseconds. If `tl_init` is run again without rebooting, wait 30 ms.
-- **SEC:** tested between an ESP32-C6 and Linux, not yet between ESP32s over the air. The ESP32 HAL itself has no idle task that calls `tl_sec_idle()`; the application calls it (`tl_peer` does).
 - Different PHY rates per peer.
 - Letting the radio sleep.
 - Lower layers other than IEEE 802.11.
@@ -211,4 +191,4 @@ Copyright 2026 D.F.Mac. @TripArts Music
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-The Ascon test vectors in `core/test/test_ascon.c` are copied from [ascon-c](https://github.com/ascon/ascon-c) (CC0 1.0). The specification is published separately, under CC BY 4.0.
+The specification is published separately, under CC BY 4.0.

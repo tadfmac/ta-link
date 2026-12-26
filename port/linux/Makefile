@@ -10,12 +10,12 @@ CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Werror -Iinclude -I../../core/include
 LDLIBS += -lpthread
 
-SRC = ../../core/src/ta_link.c ../../core/src/tl_ascon.c src/ta_link_linux.c src/ta_link_linux_dongle.c
+SRC = ../../core/src/ta_link.c src/ta_link_linux.c src/ta_link_linux_dongle.c
 BIN = build/tl-linux
 
 all: $(BIN)
 
-$(BIN): $(SRC) tools/tl_linux_tool.c include/ta_link_linux.h ../../core/include/ta_link.h ../../core/include/ta_link_hal.h ../../core/include/tl_ascon.h
+$(BIN): $(SRC) tools/tl_linux_tool.c include/ta_link_linux.h ../../core/include/ta_link.h ../../core/include/ta_link_hal.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SRC) tools/tl_linux_tool.c -o $@ $(LDLIBS)
 

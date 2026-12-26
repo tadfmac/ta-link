@@ -3,9 +3,9 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ta-link (working name) core. Implements specification 0.1.8 (draft-kodama-talink-00):
+ * ta-link (working name) core. Implements specification 0.1.10 (draft-kodama-talink-00):
  * frame format (4), reception (5), transmission and acknowledgement (6), duplicate detection and epoch (7),
- * timing (8), channel management (9), and SEC (10).
+ * timing (8), and channel management (9).
  * C99. No dynamic memory. All state is in static variables in this file (one radio per process).
  */
 #include "ta_link.h"
@@ -13,9 +13,6 @@
 #include <string.h>
 
 #include "ta_link_hal.h"
-#if TL_SEC
-#include "tl_ascon.h"
-#endif
 
 /* Place the frequently used paths (reception, acknowledgement, retransmission) where the flash cache does not
  * affect them. In mimuz-link on ESP32-S3 this shortened the round trip by about 0.1 ms. TL_NO_IRAM disables it. */
@@ -34,75 +31,18 @@
 #define DEDUP_BITS 32
 /* Room for the optional fields: Timestamp (4), Piggybacked ACK (2), Epoch (1). */
 #define OPT_MAX 7
-#define FRAME_MAX (TL_HDR_LEN + TL_SEC_OVH_MAX + OPT_MAX + TL_MAX_PAYLOAD)
+#define FRAME_MAX (TL_HDR_LEN + OPT_MAX + TL_MAX_PAYLOAD)
 
 static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 /* ---- Duplicate record (spec 7) ---- */
 typedef struct {
     bool valid;
-    uint32_t last; /* newest sequence number (16-bit) or counter (32-bit, protected frames) */
+    uint16_t last; /* newest sequence number */
     uint32_t bits; /* bit k: last - k was received */
 } dup_t;
 
-typedef enum { DUP_NEW = 0, DUP_DUP, DUP_REPLAY } dup_r;
-
-#if TL_SEC
-/* ---- SEC state (spec 10) ---- */
-typedef struct {
-    bool valid;
-    uint8_t sid;
-    uint8_t ktx[16], krx[16]; /* keys of the sending and the receiving direction */
-    uint32_t ack_tx;          /* next ACK counter */
-    bool ack_rx_valid;
-    uint32_t ack_rx_last;     /* highest ACK counter accepted */
-    uint32_t fails;           /* authentication failures with krx */
-    uint32_t ctr_start;       /* own DATA/CTRL counter when the session took effect */
-} sess_t;
-
-typedef struct {
-    bool valid;
-    uint8_t sid;
-    uint8_t nonce[16];
-    tl_ascon_pre_t st;
-} pre_t;
-
-enum { HS_NONE = 0, HS_INIT };
-enum { SS_NONE = 0, SS_CUR, SS_PREV, SS_PEND };
-
-typedef struct {
-    bool used;
-    uint8_t node;
-    uint8_t suite, key_id, taglen;
-    uint8_t K[16];
-    sess_t cur;
-    /* Previous session, kept for receiving only for PREV_HOLD after a new session takes effect (on both sides), so
-     * that retransmissions of frames sent before the change are still accepted. It has its own duplicate record, so
-     * that its frames cannot be replayed during that time. */
-    sess_t prev;
-    dup_t prev_dup;
-    uint64_t prev_exp; /* the previous session is discarded at this time (PREV_HOLD after the change) */
-    /* Handshake as initiator */
-    uint8_t hs;
-    uint8_t ri[16];
-    uint16_t init_seq;
-    uint8_t init_tries;
-    uint64_t hs_next, hs_last, hs_hold;
-    uint8_t fin_left;
-    uint64_t fin_next;
-    uint8_t fin_buf[TL_HDR_LEN + TL_SEC_FIELD_LEN + 2 + TL_SEC_TAG_MAX];
-    uint8_t fin_len;
-    /* Pending session as responder */
-    bool pend;
-    sess_t pnew;
-    uint8_t pri[16], prr[16], pc[16];
-    uint16_t resp_seq;
-    uint64_t pend_exp;
-    /* Precomputed initializations (spec 10.7) */
-    pre_t pre_tx, pre_rx, pre_atx, pre_arx;
-    uint8_t last_tx_flags, last_rx_flags;
-} sec_t;
-#endif
+typedef enum { DUP_NEW = 0, DUP_DUP } dup_r;
 
 /* ---- Peers (added peers and senders remembered for duplicate detection) ---- */
 typedef struct {
@@ -130,7 +70,6 @@ typedef struct {
     /* Link-assisted mode: time from link-layer success to the T-ACK (same estimator; times 8 and times 4) */
     bool e2e_valid;
     uint32_t e2e_srtt8, e2e_var4;
-    uint8_t sec1;      /* SEC entry index + 1 (0 = protection off) */
 } node_t;
 
 /* ---- Outstanding acknowledged sends ---- */
@@ -150,7 +89,7 @@ typedef struct {
     uint64_t t_last;
     uint64_t t_timeout; /* next time to give up waiting for the T-ACK */
     uint64_t t_deadline;/* 0 = none */
-    uint16_t len;       /* frame length (protected frames include the SEC field and the tag) */
+    uint16_t len;       /* frame length */
     uint8_t body[FRAME_MAX];
 } slot_t;
 
@@ -159,7 +98,7 @@ static struct {
     tl_config_t cfg;
     const tl_hal_t *hal;
     uint8_t mac[6];
-    uint32_t ctr;       /* own DATA/CTRL counter; the Sequence field carries its low 16 bits (spec 10.4) */
+    uint16_t seq;       /* next sequence number for DATA and CTRL (spec 4.5) */
     node_t nodes[TL_MAX_NODES];
     slot_t slots[TL_MAX_INFLIGHT];
     tl_stats_t st;
@@ -176,13 +115,9 @@ static struct {
     uint32_t rnd;          /* jitter random state (xorshift32) */
     tl_log_entry_t log[TL_LOG_N];
     uint32_t log_total;
-#if TL_SEC
-    sec_t sec[TL_SEC_MAX_PEERS];
-    volatile uint8_t n_sec; /* peers that require protection (read without the lock as a hint) */
-#endif
 } S;
 
-/* Records an event, then tells the upper layer (spec 12). t is core time. */
+/* Records an event, then tells the upper layer (spec 11). t is core time. */
 static void emit(tl_event_t ev, const void *arg, const uint8_t *mac, uint32_t val, uint64_t t)
 {
     tl_log_entry_t *e = &S.log[S.log_total % TL_LOG_N];
@@ -270,7 +205,7 @@ static TL_FAST int node_get(const uint8_t mac[6], bool pin)
         node_t *n = &S.nodes[k];
         if (!n->used) {
             if (free_i < 0) free_i = k;
-        } else if (!n->pinned && n->inflight == 0 && n->sec1 == 0) {
+        } else if (!n->pinned && n->inflight == 0) {
             if (old_i < 0 || n->last_seen_us < S.nodes[old_i].last_seen_us) old_i = k;
         }
     }
@@ -374,33 +309,29 @@ static TL_FAST void rtt_sample(node_t *n, uint32_t r)
     n->rttvar4 = (uint32_t)((int32_t)n->rttvar4 + (err - (int32_t)(n->rttvar4 / 4))); /* rttvar += (|err| - rttvar)/4 */
 }
 
-/* Duplicate record (spec 7). wide: protected frames, compared with the 32-bit counter; a frame more than the
- * window behind is a replay and is discarded. Otherwise 16-bit sequence numbers; a frame far behind starts a
- * new exchange. */
-static TL_FAST dup_r dedup(dup_t *r, uint32_t v, bool wide)
+/* Duplicate record (spec 7). A frame more than the window behind starts a new exchange. */
+static TL_FAST dup_r dedup(dup_t *r, uint16_t v)
 {
-    if (!wide) v &= 0xffffu;
     if (!r->valid) {
         r->valid = true;
         r->last = v;
         r->bits = 1;
         return DUP_NEW;
     }
-    int32_t d = wide ? (int32_t)(v - r->last) : (int32_t)(int16_t)(uint16_t)(v - r->last);
+    int32_t d = (int16_t)(uint16_t)(v - r->last);
     if (d > 0) {
         r->bits = (d < DEDUP_BITS) ? ((r->bits << d) | 1u) : 1u;
         r->last = v;
         return DUP_NEW;
     }
     if (d == 0) return DUP_DUP;
-    uint32_t back = (uint32_t)(-(int64_t)d);
+    uint32_t back = (uint32_t)(-d);
     if (back < DEDUP_BITS) {
         uint32_t bit = 1u << back;
         if (r->bits & bit) return DUP_DUP;
         r->bits |= bit;
         return DUP_NEW;
     }
-    if (wide) return DUP_REPLAY;
     /* More than the window behind: the start of a new exchange */
     r->last = v;
     r->bits = 1;
@@ -422,16 +353,6 @@ static TL_FAST void timer_update(void)
     AT_MIN(S.move_at);
     for (int i = 0; i < TL_MAX_NODES; i++)
         if (S.nodes[i].used) AT_MIN(S.nodes[i].ack_due);
-#if TL_SEC
-    for (int i = 0; i < TL_SEC_MAX_PEERS; i++) {
-        sec_t *e = &S.sec[i];
-        if (!e->used) continue;
-        if (e->hs == HS_INIT) AT_MIN(e->hs_next);
-        if (e->fin_left) AT_MIN(e->fin_next);
-        if (e->pend) AT_MIN(e->pend_exp);
-        if (e->prev.valid) AT_MIN(e->prev_exp);
-    }
-#endif
 #undef AT_MIN
     /* Set the timer again only when it has to fire earlier. If it may fire later, or nothing is waiting, leave
      * it (an early wake-up only makes tl_timer_fire decide again). Setting the timer takes about 8 us on ESP32-C6,
@@ -514,378 +435,9 @@ static TL_FAST int hal_tx(const uint8_t dst[6], const uint8_t *b, size_t len)
     return S.hal->tx(S.hal->ctx, dst, b, len);
 }
 
-/* ================================================================
- * SEC (spec 10)
- * ================================================================ */
-#if TL_SEC
-static const uint8_t KDF_Z[] = "ta-link session"; /* customization string (15 octets, without the NUL) */
-
-static TL_FAST sec_t *node_sec(const node_t *n) { return n->sec1 ? &S.sec[n->sec1 - 1] : NULL; }
-
-static void wipe(void *p, size_t n)
+/* Sends an ACK frame for the given sequence numbers. */
+static TL_FAST void ack_tx(const uint8_t dst[6], const uint16_t *seqs, uint8_t cnt, bool rt)
 {
-    volatile uint8_t *v = (volatile uint8_t *)p;
-    while (n--) *v++ = 0;
-}
-
-static void rand_fill(uint8_t *p, size_t n)
-{
-    while (n) {
-        uint32_t r = S.hal->rand32(S.hal->ctx);
-        for (int k = 0; k < 4 && n; k++, n--) *p++ = (uint8_t)(r >> (8 * k));
-    }
-}
-
-static bool ct_eq(const uint8_t *a, const uint8_t *b, size_t n)
-{
-    uint8_t d = 0;
-    for (size_t i = 0; i < n; i++) d |= (uint8_t)(a[i] ^ b[i]);
-    return d == 0;
-}
-
-/* Key derivation (spec 10.6): K_IR || K_RI || C = Ascon-CXOF128(X, 384, "ta-link session"). */
-static void sec_derive(const sec_t *e, uint8_t sid, const uint8_t mac_i[6], const uint8_t mac_r[6],
-                       const uint8_t ri[16], const uint8_t rr[16], uint8_t out[48])
-{
-    uint8_t x[16 + 3 + 2 + 6 + 6 + 16 + 16];
-    size_t o = 0;
-    memcpy(x + o, e->K, 16); o += 16;
-    x[o++] = e->suite;
-    x[o++] = e->key_id;
-    x[o++] = sid;
-    put16(x + o, S.cfg.net_id); o += 2;
-    memcpy(x + o, mac_i, 6); o += 6;
-    memcpy(x + o, mac_r, 6); o += 6;
-    memcpy(x + o, ri, 16); o += 16;
-    memcpy(x + o, rr, 16); o += 16;
-    tl_ascon_cxof128(out, 48, x, o, KDF_Z, sizeof KDF_Z - 1);
-    wipe(x, sizeof x);
-}
-
-/* Nonce (spec 10.4): the header and the SEC field as sent (10 octets) with RT cleared, then 6 zero octets. */
-static TL_FAST void sec_nonce(uint8_t n[16], const uint8_t *f)
-{
-    memcpy(n, f, TL_HDR_LEN + TL_SEC_FIELD_LEN);
-    n[TL_OFF_FLAGS] &= (uint8_t)~TL_F_RT;
-    memset(n + TL_HDR_LEN + TL_SEC_FIELD_LEN, 0, 16 - TL_HDR_LEN - TL_SEC_FIELD_LEN);
-}
-
-static TL_FAST const tl_ascon_pre_t *pre_use(pre_t *p, uint8_t sid, const uint8_t n[16])
-{
-    if (p && p->valid && p->sid == sid && memcmp(p->nonce, n, 16) == 0) {
-        p->valid = false;
-        S.st.sec_pre_hit++;
-        return &p->st;
-    }
-    if (p) p->valid = false;
-    S.st.sec_pre_miss++;
-    return NULL;
-}
-
-/* Writes the header and the SEC field of a protected frame. Returns the offset of the plaintext. */
-static TL_FAST size_t sec_hdr(uint8_t *b, uint8_t type, uint8_t flags, uint32_t ctr, const sess_t *ss)
-{
-    hdr_build(b, type, (uint8_t)(flags | TL_F_SEC), (uint16_t)ctr);
-    b[TL_HDR_LEN] = ss->sid;
-    put16(b + TL_HDR_LEN + 1, (uint16_t)(ctr >> 16));
-    return TL_HDR_LEN + TL_SEC_FIELD_LEN;
-}
-
-/* Protects a frame in place: f holds the header, the SEC field, and plen octets of plaintext. Appends the tag
- * and returns the frame length. */
-static TL_FAST size_t sec_seal(sec_t *e, const sess_t *ss, pre_t *pre, uint8_t *f, size_t plen)
-{
-    uint8_t n[16];
-    sec_nonce(n, f);
-    const tl_ascon_pre_t *p = pre_use(pre, ss->sid, n);
-    uint8_t *pt = f + TL_HDR_LEN + TL_SEC_FIELD_LEN;
-    tl_ascon_aead_seal(pt, pt + plen, e->taglen, pt, plen, n, ss->ktx, p);
-    S.st.sec_tx++;
-    return TL_HDR_LEN + TL_SEC_FIELD_LEN + plen + e->taglen;
-}
-
-static void sec_pre_clear(sec_t *e)
-{
-    e->pre_tx.valid = e->pre_rx.valid = e->pre_atx.valid = e->pre_arx.valid = false;
-}
-
-static void sec_hs_send_init(sec_t *e)
-{
-    uint8_t b[TL_HDR_LEN + 1 + 1 + 2 + 16];
-    size_t o = hdr_build(b, TL_T_CTRL, 0, e->init_seq);
-    b[o++] = S.ep;
-    b[o++] = TL_CTRL_SEC_INIT;
-    b[o++] = e->suite;
-    b[o++] = e->key_id;
-    memcpy(b + o, e->ri, 16); o += 16;
-    if (hal_tx(S.nodes[e->node].mac, b, o) == 0) S.st.tx_ctrl++;
-    else S.st.tx_err++;
-}
-
-static void sec_send_resp(sec_t *e)
-{
-    uint8_t b[TL_HDR_LEN + 1 + 1 + 3 + 16 + 16];
-    size_t o = hdr_build(b, TL_T_CTRL, 0, e->resp_seq);
-    b[o++] = S.ep;
-    b[o++] = TL_CTRL_SEC_RESP;
-    b[o++] = e->suite;
-    b[o++] = e->key_id;
-    b[o++] = e->pnew.sid;
-    memcpy(b + o, e->prr, 16); o += 16;
-    memcpy(b + o, e->pc, 16); o += 16;
-    if (hal_tx(S.nodes[e->node].mac, b, o) == 0) S.st.tx_ctrl++;
-    else S.st.tx_err++;
-}
-
-/* Starts a handshake as initiator (spec 10.6). forced: requested by the upper layer (ignores the hold-off). */
-static void sec_hs_start(sec_t *e, uint64_t t, bool forced)
-{
-    if (e->hs == HS_INIT) return;
-    if (!forced) {
-        if (t < e->hs_hold) return;
-        if (e->hs_last && t - e->hs_last < TL_SEC_HS_WAIT_US) return;
-    }
-    rand_fill(e->ri, 16);
-    e->init_seq = (uint16_t)S.ctr++;
-    e->init_tries = 1;
-    e->hs = HS_INIT;
-    e->hs_last = t;
-    e->hs_next = t + TL_SEC_HS_WAIT_US;
-    S.st.sec_hs_start++;
-    sec_hs_send_init(e);
-    timer_update();
-}
-
-static void sec_emit(tl_event_t ev, const sec_t *e, uint8_t sid, bool initiator, uint64_t t)
-{
-    tl_sec_ev_t a;
-    memcpy(a.mac, S.nodes[e->node].mac, 6);
-    a.session_id = sid;
-    a.initiator = initiator;
-    emit(ev, &a, a.mac, sid, t);
-}
-
-/* Erases all session state of an entry (keys included). The long-term key and settings stay. */
-static void sec_reset(sec_t *e)
-{
-    wipe(&e->cur, sizeof e->cur);
-    wipe(&e->prev, sizeof e->prev);
-    wipe(&e->pnew, sizeof e->pnew);
-    wipe(e->ri, 16);
-    wipe(e->pri, 16);
-    wipe(e->prr, 16);
-    wipe(e->pc, 16);
-    wipe(e->fin_buf, sizeof e->fin_buf);
-    memset(&e->prev_dup, 0, sizeof e->prev_dup);
-    e->hs = HS_NONE;
-    e->pend = false;
-    e->fin_left = 0;
-    e->hs_hold = 0;
-    sec_pre_clear(e);
-}
-
-/* SEC Resp received by the initiator (spec 10.6, initiator steps 2 and 3). */
-static void sec_on_resp(sec_t *e, const uint8_t *p, size_t n, uint64_t t)
-{
-    if (n < 3 + 16 + 16 || e->hs != HS_INIT || p[0] != e->suite || p[1] != e->key_id || p[2] == 0) {
-        S.st.sec_hs_ignored++;
-        return;
-    }
-    node_t *nd = &S.nodes[e->node];
-    uint8_t sid = p[2], out[48];
-    sec_derive(e, sid, S.mac, nd->mac, e->ri, p + 3, out);
-    if (!ct_eq(out + 32, p + 19, 16)) {
-        S.st.sec_resp_bad++;
-        wipe(out, sizeof out);
-        return;
-    }
-    /* The new session takes effect for sending; the current one is kept for receiving only, for PREV_HOLD. */
-    if (e->cur.valid) {
-        e->prev = e->cur;
-        e->prev_dup = nd->dup;
-        e->prev_exp = t + TL_SEC_PREV_HOLD_US;
-    } else {
-        wipe(&e->prev, sizeof e->prev);
-    }
-    memset(&e->cur, 0, sizeof e->cur);
-    e->cur.valid = true;
-    e->cur.sid = sid;
-    memcpy(e->cur.ktx, out, 16);
-    memcpy(e->cur.krx, out + 16, 16);
-    e->cur.ctr_start = S.ctr;
-    wipe(out, sizeof out);
-    nd->dup.valid = false;
-    e->hs = HS_NONE;
-    e->hs_hold = 0;
-    e->pend = false; /* a crossing responder state is no longer needed */
-    sec_pre_clear(e);
-    /* SEC Fin, protected with the new session; repetitions are the same octets */
-    uint32_t ctr = S.ctr++;
-    size_t o = sec_hdr(e->fin_buf, TL_T_CTRL, 0, ctr, &e->cur);
-    e->fin_buf[o++] = S.ep;
-    e->fin_buf[o++] = TL_CTRL_SEC_FIN;
-    e->fin_len = (uint8_t)sec_seal(e, &e->cur, NULL, e->fin_buf, 2);
-    if (hal_tx(nd->mac, e->fin_buf, e->fin_len) == 0) S.st.tx_ctrl++;
-    else S.st.tx_err++;
-    e->fin_left = TL_SEC_FIN_REP - 1;
-    e->fin_next = t + 1000u;
-    S.st.sec_hs_ok++;
-    sec_emit(TL_EV_SEC_ESTABLISHED, e, sid, true, t);
-    timer_update();
-}
-
-/* SEC Init received by the responder (spec 10.6, responder steps 1 to 3). */
-static void sec_on_init(sec_t *e, const uint8_t src[6], const uint8_t *p, size_t n, uint64_t t)
-{
-    if (n < 2 + 16 || p[0] != e->suite || p[1] != e->key_id) {
-        S.st.sec_hs_ignored++;
-        return;
-    }
-    const uint8_t *ri = p + 2;
-    if (e->hs == HS_INIT) {
-        /* Crossing SEC Init: the TLE with the lower MAC address stays the initiator */
-        if (memcmp(S.mac, src, 6) < 0) {
-            S.st.sec_hs_ignored++;
-            return;
-        }
-        e->hs = HS_NONE;
-    }
-    if (e->pend && memcmp(e->pri, ri, 16) == 0) {
-        sec_send_resp(e); /* a repeated SEC Init: the same SEC Resp again */
-        return;
-    }
-    uint8_t sid;
-    do {
-        sid = (uint8_t)S.hal->rand32(S.hal->ctx);
-    } while (sid == 0 || (e->cur.valid && sid == e->cur.sid) || (e->prev.valid && sid == e->prev.sid));
-    uint8_t out[48];
-    memcpy(e->pri, ri, 16);
-    rand_fill(e->prr, 16);
-    sec_derive(e, sid, src, S.mac, e->pri, e->prr, out);
-    memset(&e->pnew, 0, sizeof e->pnew);
-    e->pnew.valid = true;
-    e->pnew.sid = sid;
-    memcpy(e->pnew.ktx, out + 16, 16); /* responder sends with K_RI */
-    memcpy(e->pnew.krx, out, 16);      /* and receives with K_IR */
-    memcpy(e->pc, out + 32, 16);
-    wipe(out, sizeof out);
-    e->pend = true;
-    e->pend_exp = t + TL_SEC_HS_PENDING_US;
-    e->resp_seq = (uint16_t)S.ctr++;
-    S.st.sec_resp_ok++;
-    sec_send_resp(e);
-    timer_update();
-}
-
-/* Numbers of the current session used so far: the own DATA/CTRL counter (shared by all destinations) or the ACK
- * counter, whichever is larger. The receiver compares counters as signed 32-bit values, so a session can be used
- * for less than 2^31 numbers (spec 10.4). */
-#define SEC_CTR_REKEY 0x70000000u /* start a new session */
-#define SEC_CTR_LIMIT 0x7FFFFF00u /* do not send with the session any more */
-static TL_FAST uint32_t sec_used(const sec_t *e)
-{
-    uint32_t d = S.ctr - e->cur.ctr_start;
-    return d > e->cur.ack_tx ? d : e->cur.ack_tx;
-}
-
-/* Sends a protected ACK for the given sequence numbers with the current session. */
-static TL_FAST void sec_send_ack(sec_t *e, const uint16_t *seqs, uint8_t cnt, bool rt)
-{
-    if (!e->cur.valid || sec_used(e) >= SEC_CTR_LIMIT) return;
-    uint8_t b[TL_HDR_LEN + TL_SEC_FIELD_LEN + 2 * 8 + TL_SEC_TAG_MAX];
-    uint32_t ctr = e->cur.ack_tx++;
-    size_t o = sec_hdr(b, TL_T_ACK, rt ? TL_F_RT : 0, ctr, &e->cur);
-    for (uint8_t k = 0; k < cnt; k++, o += 2) put16(b + o, seqs[k]);
-    size_t len = sec_seal(e, &e->cur, &e->pre_atx, b, o - TL_HDR_LEN - TL_SEC_FIELD_LEN);
-    if (hal_tx(S.nodes[e->node].mac, b, len) == 0) S.st.tx_ack++;
-    else S.st.tx_err++;
-}
-
-/* Checks whether a send to node ni may go out. Returns the SEC entry to use (NULL: unprotected), or sets *err. */
-static TL_FAST sec_t *sec_for_send(int ni, uint64_t t, tl_err_t *err)
-{
-    *err = TL_OK;
-    if (ni < 0) return NULL;
-    sec_t *e = node_sec(&S.nodes[ni]);
-    if (!e) return NULL;
-    uint32_t used = sec_used(e);
-    if (!e->cur.valid || used >= SEC_CTR_LIMIT) {
-        sec_hs_start(e, t, false);
-        *err = TL_ERR_NOSESSION;
-        return NULL;
-    }
-    if (used >= SEC_CTR_REKEY) sec_hs_start(e, t, false);
-    return e;
-}
-
-/* Protected Busy or Channel move to every peer that requires protection (spec 8.4, 9.1). */
-static void sec_ctrl_all(uint32_t ctr, const uint8_t *body, size_t blen, uint8_t repeat)
-{
-    for (int i = 0; i < TL_SEC_MAX_PEERS; i++) {
-        sec_t *e = &S.sec[i];
-        if (!e->used || !e->cur.valid || sec_used(e) >= SEC_CTR_LIMIT) continue;
-        uint8_t b[TL_HDR_LEN + TL_SEC_FIELD_LEN + 1 + 4 + TL_SEC_TAG_MAX];
-        size_t o = sec_hdr(b, TL_T_CTRL, 0, ctr, &e->cur);
-        b[o++] = S.ep;
-        memcpy(b + o, body, blen);
-        o += blen;
-        size_t len = sec_seal(e, &e->cur, NULL, b, o - TL_HDR_LEN - TL_SEC_FIELD_LEN);
-        for (uint8_t r = 0; r < repeat; r++) {
-            if (hal_tx(S.nodes[e->node].mac, b, len) == 0) S.st.tx_ctrl++;
-            else S.st.tx_err++;
-        }
-    }
-}
-
-/* Timer work for SEC: SEC Init retries, SEC Fin repetitions, pending sessions that expire. */
-static void sec_timer(uint64_t t)
-{
-    for (int i = 0; i < TL_SEC_MAX_PEERS; i++) {
-        sec_t *e = &S.sec[i];
-        if (!e->used) continue;
-        if (e->hs == HS_INIT && t >= e->hs_next) {
-            if (e->init_tries >= TL_SEC_HS_TRIES) {
-                e->hs = HS_NONE;
-                e->hs_hold = t + TL_SEC_HS_PENDING_US; /* no automatic retry for a while after a failure */
-                S.st.sec_hs_fail++;
-                sec_emit(TL_EV_SEC_FAILED, e, 0, true, t);
-            } else {
-                e->init_tries++;
-                e->hs_next = t + TL_SEC_HS_WAIT_US;
-                sec_hs_send_init(e);
-            }
-        }
-        if (e->fin_left && t >= e->fin_next) {
-            if (hal_tx(S.nodes[e->node].mac, e->fin_buf, e->fin_len) == 0) S.st.tx_ctrl++;
-            else S.st.tx_err++;
-            e->fin_left--;
-            e->fin_next = t + 1000u;
-        }
-        if (e->pend && t >= e->pend_exp) {
-            e->pend = false;
-            wipe(&e->pnew, sizeof e->pnew);
-        }
-        if (e->prev.valid && t >= e->prev_exp) wipe(&e->prev, sizeof e->prev);
-        /* Also for a peer that is not being sent to, and for ACKs */
-        if (e->cur.valid && sec_used(e) >= SEC_CTR_REKEY) sec_hs_start(e, t, false);
-    }
-}
-#endif /* TL_SEC */
-
-/* Sends an ACK frame for the given sequence numbers (protected if the peer requires it). */
-static TL_FAST void ack_tx(int ni, const uint8_t dst[6], const uint16_t *seqs, uint8_t cnt, bool rt)
-{
-#if TL_SEC
-    if (ni >= 0) {
-        sec_t *e = node_sec(&S.nodes[ni]);
-        if (e) {
-            sec_send_ack(e, seqs, cnt, rt);
-            return;
-        }
-    }
-#else
-    (void)ni;
-#endif
     /* The Sequence field carries the first acknowledged sequence number; the others follow the header. The number
      * of sequence numbers is known from the frame length (spec 4.8.2). */
     uint8_t b[TL_HDR_LEN + 2 * 7];
@@ -910,7 +462,7 @@ static TL_FAST void ack_flush(int ni)
     n->ackq_n = 0;
     n->ackq_rt = false;
     n->ack_due = 0;
-    ack_tx(ni, n->mac, q, cnt, rt);
+    ack_tx(n->mac, q, cnt, rt);
 }
 
 /* If exactly one deferred T-ACK is pending, takes it to piggyback it on a DATA frame being sent (PA). Only
@@ -994,11 +546,11 @@ tl_err_t tl_init(const tl_config_t *cfg, const tl_hal_t *hal)
         uint32_t r = hal->rand32 ? hal->rand32(hal->ctx) : 0;
         uint64_t t = now();
         /* Without a HAL random source, derive the seed from the time since boot and the MAC address
-         * (weak, but never 0). SEC requires a real random source (tl_peer_set_sec). */
+         * (weak, but never 0). */
         r ^= (uint32_t)t ^ (uint32_t)(t >> 32) ^ ((uint32_t)S.mac[5] << 24) ^ ((uint32_t)S.mac[4] << 16);
         S.rnd = r ? r : 1u;
         S.ep = (uint8_t)(rnd32() >> 24);
-        S.ctr = rnd32(); /* start from a different sequence number at each start (spec 4.5) */
+        S.seq = (uint16_t)rnd32(); /* start from a different sequence number at each start (spec 4.5) */
     }
     S.inited = true;
     return TL_OK;
@@ -1022,16 +574,6 @@ tl_err_t tl_peer_del(const uint8_t mac[6])
         /* Outstanding sends end with NO_ACK */
         for (int k = 0; k < TL_MAX_INFLIGHT; k++)
             if (S.slots[k].used && S.slots[k].node == i) slot_finish(&S.slots[k], TL_R_NO_ACK, now());
-#if TL_SEC
-        sec_t *e = node_sec(&S.nodes[i]);
-        if (e) {
-            sec_reset(e);
-            wipe(e, sizeof *e);
-            S.nodes[i].sec1 = 0;
-            S.nodes[i].dup.valid = false;
-            S.n_sec--;
-        }
-#endif
         /* Statistics and duplicate detection are kept; the node may be evicted again */
         S.nodes[i].pinned = false;
         timer_update();
@@ -1056,31 +598,15 @@ TL_FAST tl_err_t tl_send(const uint8_t *dst, const void *data, size_t len, const
 #endif
 }
 
-/* Writes the header, the SEC field (protected frames), the optional fields, the epoch, and the data.
- * Returns the frame length (protected frames include the tag). */
-static TL_FAST size_t data_build(uint8_t *b, void *e_, uint8_t flags, uint32_t ctr, uint64_t t, bool want_ts, int pa,
-                                 const void *data, size_t len)
+/* Writes the header, the optional fields, the epoch, and the data. Returns the frame length. */
+static TL_FAST size_t data_build(uint8_t *b, uint8_t flags, uint16_t seq, uint64_t t, bool want_ts, int pa, const void *data, size_t len)
 {
-    size_t o;
-#if TL_SEC
-    sec_t *e = (sec_t *)e_;
-    if (e) o = sec_hdr(b, TL_T_DATA, flags, ctr, &e->cur);
-    else
-#else
-    (void)e_;
-#endif
-        o = hdr_build(b, TL_T_DATA, flags, (uint16_t)ctr);
+    size_t o = hdr_build(b, TL_T_DATA, flags, seq);
     if (want_ts) { put32(b + o, (uint32_t)t); o += 4; }
     if (pa >= 0) { put16(b + o, (uint16_t)pa); o += 2; }
     b[o++] = S.ep;
     if (len) memcpy(b + o, data, len);
     o += len;
-#if TL_SEC
-    if (e) {
-        e->last_tx_flags = (uint8_t)(flags | TL_F_SEC);
-        return sec_seal(e, &e->cur, &e->pre_tx, b, o - TL_HDR_LEN - TL_SEC_FIELD_LEN);
-    }
-#endif
     return o;
 }
 
@@ -1105,25 +631,14 @@ static TL_FAST tl_err_t tl_send_in(const uint8_t *dst, const void *data, size_t 
 #if TL_PROF
     S.st.dbg_lock_sum += (uint32_t)(t - S.clk_off - tp0);
 #endif
-    void *sec = NULL; /* sec_t * of the destination, if the frame is protected */
-#if TL_SEC
-    if (!group && S.n_sec) {
-        tl_err_t err;
-        sec = sec_for_send(node_find(to), t, &err);
-        if (err != TL_OK) { unlock(); return err; }
-        if (sec && blen + TL_SEC_FIELD_LEN + ((sec_t *)sec)->taglen > S.hal->max_body) { unlock(); return TL_ERR_SIZE; }
-        if (sec) blen += TL_SEC_FIELD_LEN + ((sec_t *)sec)->taglen;
-    }
-#endif
-    uint32_t ctr = S.ctr++;
-    uint16_t seq = (uint16_t)ctr;
+    uint16_t seq = S.seq++;
     uint8_t flags = (uint8_t)((want_ack ? TL_F_AR : 0) | (want_ts ? TL_F_TS : 0));
     int pa = -1;
     if (!want_ack) {
         if (!group && blen + 2 <= S.hal->max_body) pa = pa_take(node_find(to), t);
         if (pa >= 0) flags |= TL_F_PA;
         uint8_t b[FRAME_MAX];
-        size_t flen = data_build(b, sec, flags, ctr, t, want_ts, pa, data, len);
+        size_t flen = data_build(b, flags, seq, t, want_ts, pa, data, len);
 #if TL_PROF
         uint64_t tp1 = S.hal->now_us(S.hal->ctx);
         S.st.dbg_pre_sum += (uint32_t)(tp1 - S.clk_off - t);
@@ -1159,21 +674,21 @@ static TL_FAST tl_err_t tl_send_in(const uint8_t *dst, const void *data, size_t 
     }
 
     int ni = node_get(to, false);
-    if (ni < 0) { S.ctr--; unlock(); return TL_ERR_FULL; }
+    if (ni < 0) { S.seq--; unlock(); return TL_ERR_FULL; }
     node_t *n = &S.nodes[ni];
-    if (n->inflight >= TL_WINDOW) { S.ctr--; S.st.full_window++; unlock(); return TL_ERR_FULL; }
+    if (n->inflight >= TL_WINDOW) { S.seq--; S.st.full_window++; unlock(); return TL_ERR_FULL; }
     slot_t *s = NULL;
     int nfree = 0;
     for (int i = 0; i < TL_MAX_INFLIGHT; i++)
         if (!S.slots[i].used) { if (!s) s = &S.slots[i]; nfree++; }
     /* The last slot_reserve slots go only to peers without an outstanding send, so that an unresponsive peer
      * cannot block all others (spec 6.8). */
-    if (!s || (n->inflight > 0 && nfree <= S.slot_reserve)) { S.ctr--; S.st.full_pool++; unlock(); return TL_ERR_FULL; }
+    if (!s || (n->inflight > 0 && nfree <= S.slot_reserve)) { S.seq--; S.st.full_pool++; unlock(); return TL_ERR_FULL; }
 
     if (S.cfg.hw_ack) flags |= TL_F_HA; /* only individually addressed, acknowledged sends get here */
     if (blen + 2 <= S.hal->max_body) pa = pa_take(ni, t);
     if (pa >= 0) flags |= TL_F_PA;
-    s->len = (uint16_t)data_build(s->body, sec, flags, ctr, t, want_ts, pa, data, len);
+    s->len = (uint16_t)data_build(s->body, flags, seq, t, want_ts, pa, data, len);
     s->node = (uint8_t)ni;
     s->seq = seq;
     s->tag = opt->tag;
@@ -1283,7 +798,7 @@ TL_FAST void tl_timer_fire(void)
         }
         /* After more than 32 newer sequence numbers, a retransmission would fall outside the receiver's
          * duplicate window and could be delivered twice. End the send instead (spec 7). */
-        if (s->tries > 0 && (uint16_t)((uint16_t)S.ctr - s->seq) > DEDUP_BITS) {
+        if (s->tries > 0 && (uint16_t)(S.seq - s->seq) > DEDUP_BITS) {
             S.st.tx_win_stop++;
             slot_finish(s, TL_R_NO_ACK, t);
             peer_note(n, false, t);
@@ -1291,7 +806,6 @@ TL_FAST void tl_timer_fire(void)
         }
         bool first = s->tries == 0;
         if (!first && t - s->t_last < 500) S.st.dbg_retry_early++;
-        /* RT is outside the protection of protected frames, so the same octets are sent again (spec 10.4) */
         if (!first) s->body[TL_OFF_FLAGS] |= TL_F_RT;
         s->tries++;
         s->deferred = false;
@@ -1310,15 +824,11 @@ TL_FAST void tl_timer_fire(void)
         S.move_at = 0;
         if (S.hal->set_channel && S.hal->set_channel(S.hal->ctx, ch) == 0) emit(TL_EV_CH_CHANGED, &ch, NULL, ch, t);
     }
-#if TL_SEC
-    sec_timer(t);
-#endif
     timer_update();
     unlock();
 }
 
-/* Processing after the reception checks, shared by unprotected and (decrypted) protected frames. Called with
- * the lock held. b holds the header followed by the optional fields and the body, in the clear. */
+/* Processing after the reception checks. Called with the lock held. */
 typedef struct {
     bool deliver;
     size_t off;
@@ -1326,20 +836,12 @@ typedef struct {
     bool ack_after; /* send the immediate T-ACK after delivery (cfg.ack_after_recv) */
 } rx_out_t;
 
-typedef struct {
-    bool sec;
-    uint32_t ctr;
-    dup_t *dup; /* duplicate record to use (the node's, or the previous session's) */
-} rx_sec_t;
-
 static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len, uint8_t flags, int8_t rssi,
-                             uint64_t t_rx, bool to_me, const rx_sec_t *sx, rx_out_t *out)
+                             uint64_t t_rx, bool to_me, rx_out_t *out)
 {
     uint8_t type = b[TL_OFF_TYPE];
     uint16_t seq = get16(b + TL_OFF_SEQ);
     size_t o = TL_HDR_LEN;
-    bool wide = sx && sx->sec;
-    uint32_t dv = wide ? sx->ctr : seq;
     switch (type) {
     case TL_T_DATA: {
         S.st.rx_data++;
@@ -1350,7 +852,6 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
         info.seq = seq;
         info.flags = flags;
         info.to_me = to_me;
-        info.sec = wide;
         if (flags & TL_F_TS) {
             if (len < o + 4) { S.st.rx_drop_hdr++; break; }
             info.has_ts = true;
@@ -1362,7 +863,7 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
             /* Link-assisted mode: the link layer has acknowledged; the T-ACK is deferred and aggregated */
             if (ni < 0) {
                 uint16_t one = seq;
-                ack_tx(-1, src, &one, 1, (flags & TL_F_RT) != 0);
+                ack_tx(src, &one, 1, (flags & TL_F_RT) != 0);
             } else {
                 node_t *an = &S.nodes[ni];
                 bool have = false;
@@ -1387,8 +888,7 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
             if (n->busy_until) busy_clear(ni, t_rx); /* it sends, so it can acknowledge again */
             rssi_note(n, rssi);
             PS_INC(n, rx_data);
-            dup_r d = dedup(wide ? sx->dup : &n->dup, dv, wide);
-            if (d == DUP_REPLAY) { S.st.sec_replay++; break; }
+            dup_r d = dedup(&n->dup, seq);
             if (d == DUP_DUP) { S.st.rx_dup++; PS_INC(n, rx_dup); break; }
         }
 #if TL_PROF
@@ -1408,13 +908,13 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
     case TL_T_ACK: {
         S.st.rx_ack++;
         if (!to_me) break;
-        /* The list is the rest of the frame: 2 octets each, at least one in a protected frame (spec 4.8.2) */
-        if (((len - o) & 1u) || (wide && len == o)) { S.st.rx_drop_hdr++; break; }
+        /* The list is the rest of the frame: 2 octets each (spec 4.8.2) */
+        if ((len - o) & 1u) { S.st.rx_drop_hdr++; break; }
         int ni = node_find(src);
         if (ni < 0) { S.st.rx_ack_nonode++; break; }
         S.nodes[ni].last_seen_us = t_rx;
         rssi_note(&S.nodes[ni], rssi);
-        if (!wide) ack_received(ni, seq, t_rx, (flags & TL_F_RT) != 0); /* the first one is in the Sequence field */
+        ack_received(ni, seq, t_rx, (flags & TL_F_RT) != 0); /* the first one is in the Sequence field */
         for (; o < len; o += 2) ack_received(ni, get16(b + o), t_rx, (flags & TL_F_RT) != 0);
         timer_update();
         break;
@@ -1428,7 +928,7 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
         if (len < o + 1) break;
         if (ni >= 0) rssi_note(&S.nodes[ni], rssi);
         if (b[o] == TL_CTRL_BUSY && len >= o + 3) {
-            if (ni < 0 || dedup(wide ? sx->dup : &S.nodes[ni].dup, dv, wide) != DUP_NEW) break; /* repetitions are processed once */
+            if (ni < 0 || dedup(&S.nodes[ni].dup, seq) != DUP_NEW) break; /* repetitions are processed once */
             node_t *n = &S.nodes[ni];
             tl_peer_busy_t bz;
             memcpy(bz.mac, src, 6);
@@ -1442,15 +942,13 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
             mv.ch = b[o + 1];
             mv.after_ms = get16(b + o + 2);
             memcpy(mv.from, src, 6);
-            if (ni >= 0 && dedup(wide ? sx->dup : &S.nodes[ni].dup, dv, wide) != DUP_NEW) break; /* repetitions are processed once */
+            if (ni >= 0 && dedup(&S.nodes[ni].dup, seq) != DUP_NEW) break; /* repetitions are processed once */
             emit(TL_EV_CH_MOVE_ANNOUNCED, &mv, src, mv.ch, t_rx);
             if (S.cfg.ch_auto_follow) {
                 S.move_ch = mv.ch;
                 S.move_at = t_rx + (uint64_t)mv.after_ms * 1000u;
                 timer_update();
             }
-        } else if (ni >= 0 && wide) {
-            dedup(sx->dup, dv, wide); /* SEC Fin and others: only advance the record */
         }
         break;
     }
@@ -1459,156 +957,6 @@ static TL_FAST void rx_frame(const uint8_t src[6], const uint8_t *b, size_t len,
         break;
     }
 }
-
-#if TL_SEC
-/* Reception of a protected frame (spec 10.5). b is the frame as received (not modified). */
-static TL_FAST void sec_input(const uint8_t src[6], const uint8_t *b, size_t len, int8_t rssi, uint64_t t_rx)
-{
-    uint8_t type = b[TL_OFF_TYPE], flags = b[TL_OFF_FLAGS];
-    uint8_t pf[FRAME_MAX];
-    rx_out_t out;
-    memset(&out, 0, sizeof out);
-    lock();
-    uint64_t tn = now();
-    t_rx += S.clk_off;
-    if (t_rx > tn) t_rx = tn;
-    int ni = node_find(src);
-    sec_t *e = ni >= 0 ? node_sec(&S.nodes[ni]) : NULL;
-    if (!e || len < (size_t)TL_HDR_LEN + TL_SEC_FIELD_LEN + e->taglen) {
-        if (!e) S.st.sec_no_session++;
-        else S.st.rx_drop_hdr++;
-        unlock();
-        return;
-    }
-    /* 1. Find the session by Session ID */
-    uint8_t sid = b[TL_HDR_LEN];
-    uint32_t ctr = (uint32_t)get16(b + TL_OFF_SEQ) | ((uint32_t)get16(b + TL_HDR_LEN + 1) << 16);
-    sess_t *ss = NULL;
-    int which = SS_NONE;
-    if (e->cur.valid && e->cur.sid == sid) { ss = &e->cur; which = SS_CUR; }
-    else if (e->prev.valid && e->prev.sid == sid) { ss = &e->prev; which = SS_PREV; }
-    else if (e->pend && e->pnew.sid == sid) { ss = &e->pnew; which = SS_PEND; }
-    if (!ss) {
-        S.st.sec_no_session++;
-        sec_hs_start(e, tn, false); /* this TLE may have restarted: set up a session again */
-        unlock();
-        return;
-    }
-    size_t clen = len - TL_HDR_LEN - TL_SEC_FIELD_LEN - e->taglen;
-    if (TL_HDR_LEN + clen > sizeof pf) { S.st.rx_drop_hdr++; unlock(); return; }
-    /* 2. Verify and decrypt into pf, which then holds the header followed by the plaintext */
-    uint8_t n[16];
-    sec_nonce(n, b);
-    pre_t *pre = which == SS_CUR ? (type == TL_T_ACK ? &e->pre_arx : &e->pre_rx) : NULL;
-    const tl_ascon_pre_t *p = pre_use(pre, sid, n);
-    memcpy(pf, b, TL_HDR_LEN);
-    const uint8_t *c = b + TL_HDR_LEN + TL_SEC_FIELD_LEN;
-    if (tl_ascon_aead_open(pf + TL_HDR_LEN, c, clen, c + clen, e->taglen, n, ss->krx, p) != 0) {
-        S.st.sec_auth_fail++;
-        ss->fails++;
-        /* Failure limit of SP 800-232 (2^32 for an 8-octet tag): stop using the key */
-        if (e->taglen < 16 && ss->fails >= 0xFFFFFFFFu) {
-            ss->valid = false;
-            sec_hs_start(e, tn, false);
-        }
-        unlock();
-        return;
-    }
-    size_t plen = TL_HDR_LEN + clen;
-    /* 3. Replay check for ACK frames (DATA and CTRL use the duplicate record in rx_frame) */
-    if (type == TL_T_ACK) {
-        if (ss->ack_rx_valid && (int32_t)(ctr - ss->ack_rx_last) <= 0) { S.st.sec_replay++; unlock(); return; }
-        ss->ack_rx_valid = true;
-        ss->ack_rx_last = ctr;
-    }
-    /* 4. A pending session takes effect (responder); the session that was current is kept for receiving only, for
-     * PREV_HOLD. A frame of the new session from the responder ends the SEC Fin repetitions (initiator). */
-    node_t *nd = &S.nodes[ni];
-    if (which == SS_PEND) {
-        if (e->cur.valid) {
-            e->prev = e->cur;
-            e->prev_dup = nd->dup;
-            e->prev_exp = tn + TL_SEC_PREV_HOLD_US;
-        } else {
-            wipe(&e->prev, sizeof e->prev);
-        }
-        e->cur = e->pnew;
-        e->cur.ctr_start = S.ctr;
-        wipe(&e->pnew, sizeof e->pnew);
-        e->pend = false;
-        e->hs = HS_NONE;
-        nd->dup.valid = false;
-        sec_pre_clear(e);
-        ss = &e->cur;
-        which = SS_CUR;
-        sec_emit(TL_EV_SEC_ESTABLISHED, e, sid, false, tn);
-    } else if (which == SS_CUR && e->fin_left) {
-        e->fin_left = 0;
-    }
-    S.st.sec_rx++;
-    if (which == SS_CUR) e->last_rx_flags = (uint8_t)(flags & ~TL_F_RT);
-    /* 5. Continue with the decrypted content. The immediate T-ACK goes out as soon as the frame is verified. */
-    bool to_me = true;
-    if (type == TL_T_DATA && (flags & TL_F_AR) && !(flags & TL_F_HA)) {
-        if (S.cfg.ack_after_recv) out.ack_after = true;
-        else {
-            uint16_t one = get16(b + TL_OFF_SEQ);
-            ack_tx(ni, src, &one, 1, (flags & TL_F_RT) != 0);
-        }
-    }
-    rx_sec_t sx = {true, ctr, which == SS_PREV ? &e->prev_dup : &nd->dup};
-    rx_frame(src, pf, plen, flags, rssi, t_rx, to_me, &sx, &out);
-    void (*d_cb)(const uint8_t *, const uint8_t *, size_t, const tl_rx_info_t *, void *) = S.cfg.cb.on_recv;
-    void *d_user = S.cfg.cb.user;
-    timer_update();
-    unlock();
-    if (out.deliver && d_cb) d_cb(src, pf + out.off, plen - out.off, &out.info, d_user);
-    if (out.ack_after) {
-        lock();
-        uint16_t one = get16(b + TL_OFF_SEQ);
-        int nj = node_find(src);
-        if (nj >= 0) ack_tx(nj, src, &one, 1, (flags & TL_F_RT) != 0);
-        unlock();
-    }
-}
-
-/* Unprotected frame from a peer that requires protection (spec 5, check 9). Called with the lock held.
- * Returns true if the frame was handled here (and must not be processed further). */
-static bool sec_unprotected(int ni, const uint8_t src[6], const uint8_t *b, size_t len, uint8_t flags, bool to_me,
-                            int8_t rssi, uint64_t t_rx, rx_out_t *out)
-{
-    sec_t *e = node_sec(&S.nodes[ni]);
-    if (!e) return false;
-    uint8_t type = b[TL_OFF_TYPE];
-    if (type == TL_T_DATA && !to_me) {
-        /* Group addressed DATA: delivered without duplicate detection, marked as not protected */
-        size_t o = TL_HDR_LEN + ((flags & TL_F_TS) ? 4 : 0) + ((flags & TL_F_PA) ? 2 : 0) + 1;
-        if (len < o) { S.st.rx_drop_hdr++; return true; }
-        S.st.rx_data++;
-        if (S.cfg.cb.on_recv) {
-            memset(&out->info, 0, sizeof out->info);
-            out->info.rssi = rssi;
-            out->info.t_rx_us = t_rx;
-            out->info.seq = get16(b + TL_OFF_SEQ);
-            out->info.flags = flags;
-            if (flags & TL_F_TS) { out->info.has_ts = true; out->info.ts_us = get32(b + TL_HDR_LEN); }
-            out->deliver = true;
-            out->off = o;
-        }
-        return true;
-    }
-    if (type == TL_T_CTRL && to_me && len >= TL_HDR_LEN + 2) {
-        uint8_t sub = b[TL_HDR_LEN + 1];
-        const uint8_t *p = b + TL_HDR_LEN + 2;
-        size_t pn = len - TL_HDR_LEN - 2;
-        /* The Epoch field and duplicate detection are not processed for SEC Init and SEC Resp (spec 10.6) */
-        if (sub == TL_CTRL_SEC_INIT) { sec_on_init(e, src, p, pn, t_rx); return true; }
-        if (sub == TL_CTRL_SEC_RESP) { sec_on_resp(e, p, pn, t_rx); return true; }
-    }
-    S.st.sec_unprot_drop++;
-    return true;
-}
-#endif /* TL_SEC */
 
 TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t *b, size_t len, int8_t rssi, uint64_t t_rx)
 {
@@ -1620,7 +968,7 @@ TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t 
     if (len < TL_HDR_LEN) { S.st.rx_drop_hdr++; return; }
     if (b[TL_OFF_VERSION] != TL_VERSION) { S.st.rx_drop_ver++; return; }
     uint8_t type = b[TL_OFF_TYPE], flags = b[TL_OFF_FLAGS];
-    if (type < TL_T_DATA || type > TL_T_CTRL) { S.st.rx_drop_hdr++; return; }
+    if (type < TL_T_DATA || type > TL_T_CTRL || (flags & TL_F_DISCARD)) { S.st.rx_drop_hdr++; return; }
     /* ACK frames carry no optional fields (spec 4.7) */
     if (type == TL_T_ACK && (flags & (TL_F_TS | TL_F_PA)) != 0) { S.st.rx_drop_hdr++; return; }
     uint16_t net = get16(b + TL_OFF_NET);
@@ -1628,50 +976,18 @@ TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t 
     if (net != S.cfg.net_id && !(net == TL_NET_ANY && type == TL_T_DATA)) { S.st.rx_drop_net++; return; }
     bool to_me = memcmp(dst, S.mac, 6) == 0;
     if (!to_me && !is_bcast(dst)) { S.st.rx_drop_dst++; return; }
-    if (flags & TL_F_SEC) {
-#if TL_SEC
-        /* Protected frames are individually addressed only (spec 5, checks 3 and 6) */
-        if (!to_me || net == TL_NET_ANY) { S.st.rx_drop_hdr++; return; }
-        sec_input(src, b, len, rssi, t_rx);
-#else
-        S.st.rx_drop_hdr++;
-#endif
-        return;
-    }
     /* No acknowledgement for DATA with 0xFFFF (the ACK would carry the receiver's Network ID and not reach the sender) */
     if (net == TL_NET_ANY) flags = (uint8_t)(flags & ~(TL_F_AR | TL_F_HA));
     uint16_t seq = get16(b + TL_OFF_SEQ);
 
     rx_out_t out;
     memset(&out, 0, sizeof out);
-#if TL_SEC
-    /* If any peer requires protection, first check whether this sender is one of them (spec 5, check 9). */
-    if (S.n_sec) {
-        lock();
-        int ni = node_find(src);
-        bool handled = false;
-        if (ni >= 0 && S.nodes[ni].sec1) {
-            uint64_t tn = now();
-            uint64_t tr = t_rx + S.clk_off;
-            if (tr > tn) tr = tn;
-            handled = sec_unprotected(ni, src, b, len, flags, to_me, rssi, tr, &out);
-        }
-        void (*d_cb)(const uint8_t *, const uint8_t *, size_t, const tl_rx_info_t *, void *) = S.cfg.cb.on_recv;
-        void *d_user = S.cfg.cb.user;
-        if (handled) timer_update();
-        unlock();
-        if (handled) {
-            if (out.deliver && d_cb) d_cb(src, b + out.off, len - out.off, &out.info, d_user);
-            return;
-        }
-    }
-#endif
 
     /* Send the immediate T-ACK before taking the lock, even for a duplicate, as early as possible (spec 6.6).
      * With ack_after_recv, send it after delivery (after the unlock). */
     if (type == TL_T_DATA && (flags & TL_F_AR) && !(flags & TL_F_HA) && to_me) {
         if (S.cfg.ack_after_recv) out.ack_after = true;
-        else ack_tx(-1, src, &seq, 1, (flags & TL_F_RT) != 0);
+        else ack_tx(src, &seq, 1, (flags & TL_F_RT) != 0);
     }
 
     /* Delivery to the upper layer happens outside the lock (after the unlock below), so that a task that uses
@@ -1694,7 +1010,7 @@ TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t 
         if (tn - t_rx > S.st.dbg_lag_max) S.st.dbg_lag_max = (uint32_t)(tn - t_rx);
 #endif
     }
-    rx_frame(src, b, len, flags, rssi, t_rx, to_me, NULL, &out);
+    rx_frame(src, b, len, flags, rssi, t_rx, to_me, &out);
 #if TL_PROF
     S.st.dbg_in_proc_sum += (uint32_t)(S.hal->now_us(S.hal->ctx) - pc);
 #endif
@@ -1703,7 +1019,7 @@ TL_FAST void tl_input(const uint8_t src[6], const uint8_t dst[6], const uint8_t 
     timer_update(); /* if the clock went back, set the HAL timer again */
     unlock();
     if (out.deliver && d_cb) d_cb(src, b + out.off, len - out.off, &out.info, d_user);
-    if (out.ack_after) ack_tx(-1, src, &seq, 1, (flags & TL_F_RT) != 0);
+    if (out.ack_after) ack_tx(src, &seq, 1, (flags & TL_F_RT) != 0);
 }
 
 void tl_hal_event(tl_event_t ev, const void *arg)
@@ -1737,8 +1053,8 @@ tl_err_t tl_channel_move(uint8_t ch, uint16_t after_ms, uint8_t repeat)
     lock();
     uint8_t b[TL_HDR_LEN + 1 + 4];
     /* Repetitions use the same sequence number; receivers process them once */
-    uint32_t ctr = S.ctr++;
-    hdr_build(b, TL_T_CTRL, 0, (uint16_t)ctr);
+    uint16_t seq = S.seq++;
+    hdr_build(b, TL_T_CTRL, 0, seq);
     b[TL_HDR_LEN] = S.ep;
     b[TL_HDR_LEN + 1] = TL_CTRL_CH_MOVE;
     b[TL_HDR_LEN + 2] = ch;
@@ -1747,9 +1063,6 @@ tl_err_t tl_channel_move(uint8_t ch, uint16_t after_ms, uint8_t repeat)
         if (hal_tx(BCAST, b, sizeof(b)) == 0) S.st.tx_ctrl++;
         else S.st.tx_err++;
     }
-#if TL_SEC
-    sec_ctrl_all(ctr, b + TL_HDR_LEN + 1, 4, repeat);
-#endif
     S.move_ch = ch;
     S.move_at = now() + (uint64_t)after_ms * 1000u;
     timer_update();
@@ -1773,15 +1086,6 @@ void tl_get_limits(tl_limits_t *out)
     size_t m = TL_MAX_PAYLOAD;
     if (S.inited && S.hal->max_body > TL_HDR_LEN + 5 && S.hal->max_body - TL_HDR_LEN - 5 < m) m = S.hal->max_body - TL_HDR_LEN - 5;
     out->max_payload = m;
-#if TL_SEC
-    size_t ms = TL_MAX_PAYLOAD;
-    if (S.inited && S.hal->max_body > TL_HDR_LEN + 5 + TL_SEC_FIELD_LEN + 8 &&
-        S.hal->max_body - TL_HDR_LEN - 5 - TL_SEC_FIELD_LEN - 8 < ms)
-        ms = S.hal->max_body - TL_HDR_LEN - 5 - TL_SEC_FIELD_LEN - 8;
-    out->max_payload_sec = ms;
-#else
-    out->max_payload_sec = 0;
-#endif
     out->window = TL_WINDOW;
     out->max_inflight = TL_MAX_INFLIGHT;
     out->max_nodes = TL_MAX_NODES;
@@ -1898,15 +1202,6 @@ tl_err_t tl_peer_info(const uint8_t mac[6], tl_peer_info_t *out)
     out->unresponsive = n->unresp;
     out->tack_us = node_tack(n);
     out->last_seen_us = n->last_seen_us;
-    out->sec_state = TL_SEC_OFF;
-    out->sec_session = 0;
-#if TL_SEC
-    sec_t *e = node_sec(n);
-    if (e) {
-        out->sec_state = e->cur.valid ? TL_SEC_ESTABLISHED : TL_SEC_HANDSHAKE;
-        out->sec_session = e->cur.valid ? e->cur.sid : 0;
-    }
-#endif
     unlock();
     return TL_OK;
 }
@@ -1974,8 +1269,8 @@ tl_err_t tl_announce_busy(uint16_t ms, uint8_t repeat)
     lock();
     uint8_t b[TL_HDR_LEN + 1 + 3];
     /* Repetitions use the same sequence number; receivers process them once */
-    uint32_t ctr = S.ctr++;
-    hdr_build(b, TL_T_CTRL, 0, (uint16_t)ctr);
+    uint16_t seq = S.seq++;
+    hdr_build(b, TL_T_CTRL, 0, seq);
     b[TL_HDR_LEN] = S.ep;
     b[TL_HDR_LEN + 1] = TL_CTRL_BUSY;
     put16(b + TL_HDR_LEN + 2, ms);
@@ -1984,184 +1279,6 @@ tl_err_t tl_announce_busy(uint16_t ms, uint8_t repeat)
         if (hal_tx(BCAST, b, sizeof(b)) == 0) { S.st.tx_ctrl++; ok++; }
         else S.st.tx_err++;
     }
-#if TL_SEC
-    sec_ctrl_all(ctr, b + TL_HDR_LEN + 1, 3, repeat);
-#endif
     unlock();
     return ok ? TL_OK : TL_ERR_TX;
 }
-
-/* ---- SEC API ---- */
-tl_err_t tl_peer_set_sec(const uint8_t mac[6], const tl_sec_opt_t *opt)
-{
-#if TL_SEC
-    if (!S.inited || !mac) return TL_ERR_ARG;
-    bool on = opt && opt->required;
-    uint8_t suite = on && opt->suite ? opt->suite : TL_SEC_SUITE_ASCON_T64;
-    if (on && suite != TL_SEC_SUITE_ASCON_T64 && suite != TL_SEC_SUITE_ASCON_T128) return TL_ERR_ARG;
-    if (on && !S.hal->rand32) return TL_ERR_STATE; /* SEC needs random values suitable for cryptographic use (spec 3) */
-    lock();
-    int ni = node_find(mac);
-    if (ni < 0 || !S.nodes[ni].pinned) { unlock(); return TL_ERR_NOPEER; }
-    node_t *n = &S.nodes[ni];
-    sec_t *e = node_sec(n);
-    if (!on) {
-        if (e) {
-            sec_reset(e);
-            wipe(e, sizeof *e);
-            n->sec1 = 0;
-            n->dup.valid = false;
-            S.n_sec--;
-        }
-        unlock();
-        return TL_OK;
-    }
-    if (e && e->suite == suite && e->key_id == opt->key_id && ct_eq(e->K, opt->key, 16)) {
-        if (!e->cur.valid) sec_hs_start(e, now(), true);
-        unlock();
-        return TL_OK;
-    }
-    if (!e) {
-        for (int i = 0; i < TL_SEC_MAX_PEERS; i++)
-            if (!S.sec[i].used) { e = &S.sec[i]; break; }
-        if (!e) { unlock(); return TL_ERR_FULL; }
-        memset(e, 0, sizeof *e);
-        e->used = true;
-        e->node = (uint8_t)ni;
-        n->sec1 = (uint8_t)(e - S.sec + 1);
-        S.n_sec++;
-    } else {
-        sec_reset(e);
-    }
-    e->suite = suite;
-    e->taglen = suite == TL_SEC_SUITE_ASCON_T128 ? 16 : 8;
-    e->key_id = opt->key_id;
-    memcpy(e->K, opt->key, 16);
-    n->dup.valid = false; /* the record now holds 32-bit counters */
-    sec_hs_start(e, now(), true);
-    unlock();
-    return TL_OK;
-#else
-    (void)mac;
-    (void)opt;
-    return TL_ERR_STATE;
-#endif
-}
-
-tl_err_t tl_sec_rekey(const uint8_t mac[6])
-{
-#if TL_SEC
-    if (!S.inited || !mac) return TL_ERR_ARG;
-    lock();
-    int ni = node_find(mac);
-    sec_t *e = ni >= 0 ? node_sec(&S.nodes[ni]) : NULL;
-    if (!e) { unlock(); return TL_ERR_NOPEER; }
-    sec_hs_start(e, now(), true);
-    unlock();
-    return TL_OK;
-#else
-    (void)mac;
-    return TL_ERR_STATE;
-#endif
-}
-
-#if TL_SEC
-/* Builds the nonce of a frame that is likely to come next. */
-static void guess_nonce(uint8_t n[16], uint8_t type, uint8_t flags, uint32_t ctr, uint8_t sid)
-{
-    uint8_t f[TL_HDR_LEN + TL_SEC_FIELD_LEN];
-    hdr_build(f, type, (uint8_t)(flags | TL_F_SEC), (uint16_t)ctr);
-    f[TL_HDR_LEN] = sid;
-    put16(f + TL_HDR_LEN + 1, (uint16_t)(ctr >> 16));
-    sec_nonce(n, f);
-}
-#endif
-
-int tl_sec_idle(void)
-{
-#if TL_SEC
-    if (!S.inited || !S.n_sec) return 0;
-    int done = 0;
-    for (int i = 0; i < TL_SEC_MAX_PEERS; i++) {
-        for (int k = 0; k < 4; k++) {
-            uint8_t n[16], key[16], sid;
-            lock();
-            sec_t *e = &S.sec[i];
-            pre_t *p = NULL;
-            if (e->used && e->cur.valid) {
-                sess_t *ss = &e->cur;
-                node_t *nd = &S.nodes[e->node];
-                sid = ss->sid;
-                if (k == 0 && !e->pre_tx.valid && e->last_tx_flags) {
-                    p = &e->pre_tx;
-                    guess_nonce(n, TL_T_DATA, e->last_tx_flags, S.ctr, sid);
-                    memcpy(key, ss->ktx, 16);
-                } else if (k == 1 && !e->pre_rx.valid && e->last_rx_flags && nd->dup.valid) {
-                    p = &e->pre_rx;
-                    guess_nonce(n, TL_T_DATA, e->last_rx_flags, nd->dup.last + 1, sid);
-                    memcpy(key, ss->krx, 16);
-                } else if (k == 2 && !e->pre_atx.valid) {
-                    p = &e->pre_atx;
-                    guess_nonce(n, TL_T_ACK, 0, ss->ack_tx, sid);
-                    memcpy(key, ss->ktx, 16);
-                } else if (k == 3 && !e->pre_arx.valid) {
-                    p = &e->pre_arx;
-                    guess_nonce(n, TL_T_ACK, 0, ss->ack_rx_valid ? ss->ack_rx_last + 1 : 0, sid);
-                    memcpy(key, ss->krx, 16);
-                }
-            }
-            unlock();
-            if (!p) continue;
-            /* The permutation runs outside the lock; the result is stored only if the session did not change */
-            tl_ascon_pre_t st;
-            tl_ascon_aead_pre(&st, n, key);
-            wipe(key, 16);
-            lock();
-            if (e->used && e->cur.valid && e->cur.sid == sid && !p->valid) {
-                memcpy(p->nonce, n, 16);
-                p->st = st;
-                p->sid = sid;
-                p->valid = true;
-                done++;
-            }
-            unlock();
-        }
-    }
-    return done;
-#else
-    return 0;
-#endif
-}
-
-#if defined(TL_TEST) && TL_SEC
-/* Test only: installs a session with fixed keys and sets the own counter and epoch, so that tests can
- * reproduce the example frames of the specification (Appendix A). */
-void tl_test_sec_force(const uint8_t mac[6], uint8_t sid, const uint8_t ktx[16], const uint8_t krx[16], uint32_t ctr,
-                       uint8_t ep)
-{
-    lock();
-    int ni = node_find(mac);
-    sec_t *e = ni >= 0 ? node_sec(&S.nodes[ni]) : NULL;
-    if (e) {
-        sec_reset(e);
-        e->cur.valid = true;
-        e->cur.sid = sid;
-        memcpy(e->cur.ktx, ktx, 16);
-        memcpy(e->cur.krx, krx, 16);
-        e->cur.ctr_start = ctr;
-        S.nodes[ni].dup.valid = false;
-        S.ctr = ctr;
-        S.ep = ep;
-        S.timer_at = 0;
-    }
-    unlock();
-}
-
-/* Test only: advances the own DATA/CTRL counter, as sends to other destinations do. */
-void tl_test_ctr_add(uint32_t n)
-{
-    lock();
-    S.ctr += n;
-    unlock();
-}
-#endif

@@ -6,7 +6,7 @@
  * ta-link: Linux HAL (mac80211 monitor mode + radiotap injection).
  *
  * How it works:
- *   - Send: write radiotap + an 802.11 action frame (category 127, OI 32:22:E5) to a monitor-mode
+ *   - Send: write radiotap + an 802.11 action frame (category 127, OI 32:22:E5, Protocol Number 1) to a monitor-mode
  *     interface with AF_PACKET (injection).
  *   - Receive: receive all frames on the same interface and pass only ta-link frames to tl_input()
  *     (pre-filtered with BPF).

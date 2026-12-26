@@ -14,10 +14,7 @@
  *   s                  Statistics (core, HAL; the HAL's tx_fail is the number of 802.11 Acks that did not come)
  *   z                  Clear the statistics (core only; use differences for the HAL counters)
  *   k <us> <0|1>       Change T_ack (microseconds) and automatic adjustment
- *   x <key> [8|16]     Require SEC (spec section 10) for the peer with the long-term key (32 hex digits) and the
- *                      tag length (suite 0x01 = 8, 0x02 = 16). Key ID 1. "x off" turns it off. "x r" starts a new session
  * A received 'P' is sent back with 'E', requesting an ACK (answers pings from Linux).
- * loop() calls tl_sec_idle() to precompute the next initializations.
  *
  * Build: run arduino/sync.sh, then for example
  *   arduino-cli compile --libraries arduino --fqbn esp32:esp32:esp32c6 examples/tl_peer
@@ -37,8 +34,7 @@ static bool hasTarget = false;
 static uint64_t tSend[NMAX];
 static uint32_t resUs[NMAX], echoUs[NMAX];
 static volatile uint8_t resKind[NMAX]; /* 0 = not yet, 1 + tl_result_t */
-static volatile uint32_t echoN, echoReplied, rxP, rxOther, rxSec, rxPlain;
-static volatile int secUp, secFail;
+static volatile uint32_t echoN, echoReplied, rxP, rxOther;
 
 static void on_result(uint32_t tag, tl_result_t r, const tl_tx_info_t *info, void *) {
   if (tag == 0 || tag > NMAX) return;
@@ -48,8 +44,7 @@ static void on_result(uint32_t tag, tl_result_t r, const tl_tx_info_t *info, voi
 }
 
 static void on_recv(const uint8_t src[6], const uint8_t *d, size_t n, const tl_rx_info_t *info, void *) {
-  if (info->sec) rxSec++;
-  else rxPlain++;
+  (void)info;
   if (n >= 5 && d[0] == 'E') {
     uint32_t seq;
     memcpy(&seq, d + 1, 4);
@@ -70,26 +65,6 @@ static void on_recv(const uint8_t src[6], const uint8_t *d, size_t n, const tl_r
   } else {
     rxOther++;
   }
-}
-
-static void on_event(tl_event_t ev, const void *arg, void *) {
-  if (ev == TL_EV_SEC_ESTABLISHED || ev == TL_EV_SEC_FAILED) {
-    const tl_sec_ev_t *a = (const tl_sec_ev_t *)arg;
-    if (ev == TL_EV_SEC_ESTABLISHED) secUp++;
-    else secFail++;
-    /* Printed from the core's context: keep it short */
-    Serial.printf("event %s session=0x%02x %s\n", ev == TL_EV_SEC_ESTABLISHED ? "SEC_ESTABLISHED" : "SEC_FAILED", a->session_id,
-                  a->initiator ? "initiator" : "responder");
-  }
-}
-
-static bool parseKey(const char *s, uint8_t k[16]) {
-  for (int i = 0; i < 16; i++) {
-    unsigned v;
-    if (!s[2 * i] || !s[2 * i + 1] || sscanf(s + 2 * i, "%2x", &v) != 1) return false;
-    k[i] = (uint8_t)v;
-  }
-  return true;
 }
 
 static bool parseMac(const char *s, uint8_t m[6]) {
@@ -126,13 +101,8 @@ static void printStats() {
                 (unsigned long)s.rx_drop_hdr, (unsigned long)s.rx_drop_net);
   Serial.printf("hal: tx_ok=%lu tx_fail=%lu rx_frames=%lu rx_11b=%lu\n", (unsigned long)h.tx_ok, (unsigned long)h.tx_fail,
                 (unsigned long)h.rx_frames, (unsigned long)h.rx_11b);
-  Serial.printf("app: rxP=%lu echoReplied=%lu rxOther=%lu rx_sec=%lu rx_plain=%lu\n", (unsigned long)rxP, (unsigned long)echoReplied,
-                (unsigned long)rxOther, (unsigned long)rxSec, (unsigned long)rxPlain);
-  Serial.printf("sec: tx=%lu rx=%lu auth_fail=%lu replay=%lu unprot_drop=%lu no_session=%lu hs=%lu/%lu/%lu resp=%lu pre=%lu/%lu up=%d fail=%d\n",
-                (unsigned long)s.sec_tx, (unsigned long)s.sec_rx, (unsigned long)s.sec_auth_fail, (unsigned long)s.sec_replay,
-                (unsigned long)s.sec_unprot_drop, (unsigned long)s.sec_no_session, (unsigned long)s.sec_hs_start,
-                (unsigned long)s.sec_hs_ok, (unsigned long)s.sec_hs_fail, (unsigned long)s.sec_resp_ok, (unsigned long)s.sec_pre_hit,
-                (unsigned long)s.sec_pre_miss, secUp, secFail);
+  Serial.printf("app: rxP=%lu echoReplied=%lu rxOther=%lu\n", (unsigned long)rxP, (unsigned long)echoReplied,
+                (unsigned long)rxOther);
 }
 
 static void doPing(int count, int ivl) {
@@ -158,9 +128,7 @@ static void doPing(int count, int ivl) {
     tSend[i] = tl_now();
     if (tl_send(target, b, sizeof(b), &o) != TL_OK) sendErr++;
     uint32_t t0 = millis();
-    while (millis() - t0 < (uint32_t)ivl) {
-      if (tl_sec_idle() == 0) delay(1);
-    }
+    while (millis() - t0 < (uint32_t)ivl) delay(1);
   }
   delay(300);
   tl_esp32_stats_t h1;
@@ -194,7 +162,6 @@ void setup() {
   c.net_id = NET_ID;
   c.cb.on_result = on_result;
   c.cb.on_recv = on_recv;
-  c.cb.on_event = on_event;
   esp_err_t e = tl_esp32_start(&o, &c);
   uint8_t m[6];
   esp_wifi_get_mac(WIFI_IF_STA, m);
@@ -237,30 +204,9 @@ void loop() {
       Serial.printf("OK tack=%u adaptive=%u r=%d\n", us, ad, (int)tl_set_tack(us, ad != 0));
     } else if (line[0] == 'z') {
       tl_clear_stats();
-      rxP = echoReplied = rxOther = rxSec = rxPlain = 0;
+      rxP = echoReplied = rxOther = 0;
       Serial.println("OK clear");
-    } else if (line[0] == 'x') {
-      if (!hasTarget) {
-        Serial.println("ERR no target (t <mac>)");
-      } else if (strncmp(line + 1, " off", 4) == 0) {
-        Serial.printf("OK sec off r=%d\n", (int)tl_peer_set_sec(target, nullptr));
-      } else if (strncmp(line + 1, " r", 2) == 0 && line[3] == 0) {
-        Serial.printf("OK rekey r=%d\n", (int)tl_sec_rekey(target));
-      } else {
-        tl_sec_opt_t so = {};
-        int tag = 8;
-        char key[40] = {0};
-        sscanf(line + 1, "%39s %d", key, &tag);
-        if (!parseKey(key, so.key)) {
-          Serial.println("ERR key (32 hex digits)");
-        } else {
-          so.required = true;
-          so.suite = tag == 16 ? TL_SEC_SUITE_ASCON_T128 : TL_SEC_SUITE_ASCON_T64;
-          so.key_id = 1;
-          Serial.printf("OK sec tag=%d r=%d\n", tag, (int)tl_peer_set_sec(target, &so));
-        }
-      }
     }
   }
-  if (tl_sec_idle() == 0) delay(1);
+  delay(1);
 }

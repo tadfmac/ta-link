@@ -30,11 +30,14 @@
 #include "ta_link_linux.h"
 
 #define MACHDR 24
-#define PRE (MACHDR + 1 + 3) /* MAC header + category + identifier */
+#define ACT 5                /* category (1) + OI (3) + Protocol Number (1) */
+#define PRE (MACHDR + ACT)   /* everything before the ta-link header */
 #define MAX_BODY 1400
 #define RT_MAX 13            /* Maximum radiotap length on transmit */
 
-static const uint8_t TL_OUI[3] = {0x32, 0x22, 0xE5};
+/* Category, OI, and Protocol Number (spec 4.4). The OI is provisional */
+static const uint8_t TL_ACT[ACT] = {127, TL_OI_0, TL_OI_1, TL_OI_2, TL_PROTOCOL};
+#define ACT_ID32 ((127u << 24) | ((uint32_t)TL_OI_0 << 16) | ((uint32_t)TL_OI_1 << 8) | (uint32_t)TL_OI_2)
 static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 static struct {
@@ -102,8 +105,7 @@ static int h_tx(void *ctx, const uint8_t dst[6], const uint8_t *body, size_t len
     memcpy(m + 4, dst, 6);
     memcpy(m + 10, L.mac, 6);
     memcpy(m + 16, bcast ? BCAST : L.mac, 6); /* Spec 4.3: Address 3 is our own address if individually addressed, broadcast if group addressed */
-    m[MACHDR] = 127;
-    memcpy(m + MACHDR + 1, TL_OUI, 3);
+    memcpy(m + MACHDR, TL_ACT, ACT);
     memcpy(m + PRE, body, len);
     pthread_mutex_lock(&L.txmtx);
     L.sc = (uint16_t)(L.sc + 1u);
@@ -171,8 +173,8 @@ static void h_get_mac(void *ctx, uint8_t mac[6])
 static uint32_t h_rand32(void *ctx)
 {
     (void)ctx;
-    /* Also used for SEC (session random values), so never fall back to a weak value: retry until the kernel
-     * returns random octets (getrandom only blocks before the entropy pool is initialized, and on signals). */
+    /* Retry until the kernel returns random octets (getrandom only blocks before the entropy pool is initialized,
+     * and it can be interrupted by signals). */
     uint32_t r = 0;
     while (getrandom(&r, sizeof(r), 0) != sizeof(r)) {
     }
@@ -231,7 +233,7 @@ static void on_frame(const uint8_t *p, size_t n, uint64_t t)
         if (fn < 4) { L.st.rx_bad++; return; }
         fn -= 4;
     }
-    if (fn < PRE || f[0] != 0xD0 || (f[1] & 0x40) || f[MACHDR] != 127 || memcmp(f + MACHDR + 1, TL_OUI, 3) != 0) {
+    if (fn < PRE || f[0] != 0xD0 || (f[1] & 0x40) || memcmp(f + MACHDR, TL_ACT, ACT) != 0) {
         L.st.rx_bad++;
         return;
     }
@@ -241,7 +243,8 @@ static void on_frame(const uint8_t *p, size_t n, uint64_t t)
     tl_input(f + 10, f + 4, f + PRE, fn - PRE, rssi, t);
 }
 
-/* BPF: read the radiotap length, then pass only frames that are Action (0xD0) followed by "7F 32 22 E5" */
+/* BPF: read the radiotap length, then pass only frames that are Action (0xD0) followed by the category, the OI,
+ * and the Protocol Number of ta-link (7F 32 22 E5 01) */
 static int attach_bpf(int fd)
 {
     struct sock_filter code[] = {
@@ -252,9 +255,11 @@ static int attach_bpf(int fd)
         BPF_STMT(BPF_ALU | BPF_OR | BPF_X, 0),           /* A = len */
         BPF_STMT(BPF_MISC | BPF_TAX, 0),                 /* X = len */
         BPF_STMT(BPF_LD | BPF_B | BPF_IND, 0),           /* A = first byte of Frame Control */
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xD0, 0, 3),
-        BPF_STMT(BPF_LD | BPF_W | BPF_IND, MACHDR),      /* A = category + identifier (read as big endian) */
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x7F3222E5u, 0, 1),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xD0, 0, 5),
+        BPF_STMT(BPF_LD | BPF_W | BPF_IND, MACHDR),      /* A = category + OI (read as big endian) */
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ACT_ID32, 0, 3),
+        BPF_STMT(BPF_LD | BPF_B | BPF_IND, MACHDR + 4),  /* A = Protocol Number */
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, TL_PROTOCOL, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, 0xFFFF),
         BPF_STMT(BPF_RET | BPF_K, 0),
     };

@@ -11,18 +11,18 @@ ta-link is a low-latency, connectionless transport for short-range radio links. 
 Today the frames are carried in IEEE 802.11 vendor-specific Action frames. Devices talk directly, without an access point, a connection, or an IP stack.
 
 - Specification: [draft-kodama-talink-00](https://tadfmac.github.io/ta-link-spec-draft/) (English, with a Japanese translation), source in [tadfmac/ta-link-spec-draft](https://github.com/tadfmac/ta-link-spec-draft). Section numbers below refer to it.
-- Status: **experimental**. The API, the wire format, and the name may still change. Release 0.1.2 has passed the unit tests and builds, but **has not been tested on hardware yet**. Release 0.1.1 was tested between the two HALs. No independently written implementation exists yet.
+- Status: **experimental**. The API, the wire format, and the name may still change. Release 0.1.3 has been tested on hardware between an ESP32-S3 and an ESP32-C6 and ESP32-C3 (short tests, one of each); the Linux HAL **has not been tested on hardware since 0.1.2**. Release 0.1.1 was tested between the two HALs. No independently written implementation exists yet.
 - An application on top: [mimuz-link](https://github.com/mimuz/mimuz-link) (low-latency MIDI) can use ta-link instead of ESP-NOW.
 
 ## Versions
 
 | Implementation | Specification | Wire version (`TL_VERSION`) |
 |---|---|---|
-| 0.1.2 | 0.1.10 | 1 (with the Protocol Number) |
+| 0.1.2, 0.1.3 | 0.1.10 | 1 (with the Protocol Number) |
 | 0.1.1 | 0.1.8 | 1 (without it) |
 | 0.1.0 | 0.1.6 | 4 |
 
-These releases use different frame formats and do not interoperate: update all devices together. From 0.1.2, frames carry a Protocol Number after the identifier (specification, Section 4.4). The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8). It stayed 1 when the Protocol Number was added, so the wire version alone does not tell 0.1.1 from 0.1.2.
+Releases in different rows use different frame formats and do not interoperate: update all devices together. Release 0.1.3 adds the ESP32-C3 to the tested chips and changes nothing else. From 0.1.2, frames carry a Protocol Number after the identifier (specification, Section 4.4). The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8). It stayed 1 when the Protocol Number was added, so the wire version alone does not tell 0.1.1 from 0.1.2.
 
 Releases 0.1.0 and 0.1.1 also contained an optional authenticated encryption (SEC), which specification 0.1.10 and this implementation no longer have. Do not use it from the older releases. ta-link does not protect data: an upper layer that needs protection has to provide it.
 
@@ -32,9 +32,9 @@ The three numbers are independent.
 - The specification version changes when its text changes. A text-only change of the specification does not require a new implementation release.
 - The wire version is the value in each frame. Receivers accept only an exact match, so devices with different wire versions do not interoperate.
 
-The core, both HALs, and the Arduino library share one version and one tag (`v0.1.2`). The code defines all three numbers:
+The core, both HALs, and the Arduino library share one version and one tag (`v0.1.3`). The code defines all three numbers:
 
-- `TL_LIB_VERSION` ("0.1.2");
+- `TL_LIB_VERSION` ("0.1.3");
 - `TL_SPEC_VERSION` ("0.1.10");
 - `TL_VERSION` (0x01).
 
@@ -148,7 +148,7 @@ The ta-link build of mimuz-link uses these settings.
 - **Transmit results:** under load, `info->data` of the `esp_wifi_80211_tx` completion callback sometimes pointed at another frame. The HAL matches results by destination and sequence number, recorded in sending order.
 - **Reception:**
   - The receive hook (exp bit 5) uses an unpublished function of the Wi-Fi driver (`ieee80211_recv_action_register`).
-  - RSSI is read from `rx_ctrl`, before the MAC header: 92 octets before it on ESP32-C6, and 48 on ESP32-S3.
+  - RSSI is read from `rx_ctrl`, before the MAC header: 92 octets before it on ESP32-C6, and 48 on ESP32-S3 and ESP32-C3.
   - Without `esp_wifi_internal_configure_wake_window(1, 0xffff)`, the hardware does not Ack individually addressed frames.
 - **Clock:** on ESP32-C6, the `esp_timer` time was seen to go back, by about 2,900 s and about 340 s. The HAL calls the core every 50 ms from a FreeRTOS timer (Section 8.1).
 - **Stalls:** flash writes and erases on ESP32-C6 stall for up to 14 ms. The reception, acknowledgement, and retransmission functions are placed in IRAM.
@@ -168,7 +168,7 @@ Only the following combinations have been tested. The build stops with an error 
 |---|---|
 | ESP-IDF | 5.5.4 |
 | Arduino | esp32 core 3.3.8 (ESP-IDF 5.5.4 inside; `arduino-cli core install esp32:esp32@3.3.8`) |
-| Chip | ESP32-C6 (`rx_ctrl` 92 octets before the MAC header), ESP32-S3 (48 octets before) |
+| Chip | ESP32-C6 (`rx_ctrl` 92 octets before the MAC header), ESP32-S3 and ESP32-C3 (48 octets before) |
 
 To try other versions or chips, define `TL_ALLOW_UNTESTED_IDF`: the error becomes a warning, with no guarantee. When upgrading, check these again before changing `TL_TESTED_IDF`:
 

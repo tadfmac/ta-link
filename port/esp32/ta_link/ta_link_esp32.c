@@ -39,7 +39,7 @@
 
 /* Version and chip pinning: the receive hook (exp bit5) relies on non-public functions of the Wi-Fi driver and on
  * the position of rx_ctrl before the MAC header (ABI). It has been verified only with ESP-IDF 5.5.4 (Arduino: esp32
- * core 3.3.8, which contains IDF 5.5.4) on ESP32-C6 and ESP32-S3, so the build stops for anything else.
+ * core 3.3.8, which contains IDF 5.5.4) on ESP32-C6, ESP32-S3 and ESP32-C3, so the build stops for anything else.
  * To try another version or chip, define TL_ALLOW_UNTESTED_IDF (only a warning is issued; operation is not guaranteed). */
 #define TL_TESTED_IDF ESP_IDF_VERSION_VAL(5, 5, 4)
 #if ESP_IDF_VERSION != TL_TESTED_IDF
@@ -49,11 +49,11 @@
 #error "ta-link: verified only with ESP-IDF 5.5.4 (Arduino: esp32 core 3.3.8); use it, or define TL_ALLOW_UNTESTED_IDF"
 #endif
 #endif
-#if !defined(CONFIG_IDF_TARGET_ESP32C6) && !defined(CONFIG_IDF_TARGET_ESP32S3)
+#if !defined(CONFIG_IDF_TARGET_ESP32C6) && !defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32C3)
 #if defined(TL_ALLOW_UNTESTED_IDF)
-#warning "ta-link: built for a chip other than the verified ESP32-C6 / ESP32-S3 (TL_ALLOW_UNTESTED_IDF)"
+#warning "ta-link: built for a chip other than the verified ESP32-C6 / ESP32-S3 / ESP32-C3 (TL_ALLOW_UNTESTED_IDF)"
 #else
-#error "ta-link: verified only on ESP32-C6 and ESP32-S3 (the rx_ctrl offset differs by chip); define TL_ALLOW_UNTESTED_IDF to try another"
+#error "ta-link: verified only on ESP32-C6, ESP32-S3 and ESP32-C3 (the rx_ctrl offset differs by chip); define TL_ALLOW_UNTESTED_IDF to try another"
 #endif
 #endif
 
@@ -80,8 +80,8 @@ static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
  * another IDF version) */
 /* Number of bytes back from the MAC header to rx_ctrl (wifi_pkt_rx_ctrl_t). Value read from the disassembly of the
  * ESP-NOW receive handler (ieee80211_recv_action_vendor_esp_now). Differs by chip (ABI) (experimental):
- * 92 on ESP32-C6 (RISC-V), 48 on ESP32-S3 (Xtensa) */
-#if defined(__XTENSA__)
+ * 92 on ESP32-C6, 48 on ESP32-S3 and ESP32-C3 */
+#if defined(__XTENSA__) || defined(CONFIG_IDF_TARGET_ESP32C3)
 #define TL_RX_CTRL_BACK 48
 #else
 #define TL_RX_CTRL_BACK 92

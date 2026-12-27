@@ -53,7 +53,7 @@ extern "C" {
 /* ---- Versions ---- */
 /* Version of this implementation (+0.0.1 with each release; independent of the specification version and the wire
  * version). TL_SPEC_VERSION is the specification version it implements. */
-#define TL_LIB_VERSION "0.1.2"
+#define TL_LIB_VERSION "0.1.3"
 #define TL_LIB_VERSION_MAJOR 0
 #define TL_LIB_VERSION_MINOR 1
 #define TL_LIB_VERSION_PATCH 2

@@ -20,6 +20,7 @@
  *   (rebuild) mechanism is tl_esp32_restart_wifi. The upper layer decides when to use it (spec 8.5).
  * IRAM: receive, transmit and timer functions are placed in IRAM (disable with TL_NO_IRAM).
  */
+#if defined(ESP_PLATFORM) /* the Arduino library is also built for other chips, for IEEE 802.15.4 */
 #include "ta_link_esp32.h"
 
 #include <string.h>
@@ -724,3 +725,4 @@ void tl_esp32_get_stats(tl_esp32_stats_t *out)
 {
     if (out) *out = H.st;
 }
+#endif /* ESP_PLATFORM */

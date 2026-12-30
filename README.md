@@ -11,7 +11,7 @@ ta-link is a low-latency, connectionless transport for short-range radio links. 
 Today the frames are carried in IEEE 802.11 vendor-specific Action frames. Devices talk directly, without an access point, a connection, or an IP stack.
 
 - Specification: [draft-kodama-talink-00](https://tadfmac.github.io/ta-link-spec-draft/) (English, with a Japanese translation), source in [tadfmac/ta-link-spec-draft](https://github.com/tadfmac/ta-link-spec-draft). Section numbers below refer to it.
-- Status: **experimental**. The API, the wire format, and the name may still change. Release 0.1.4 has been tested on hardware between an ESP32-S3, an ESP32-C6, and Linux (Raspberry Pi 4 with an MT7612U adapter), in short tests with one of each; the ESP32-C3 was last tested with release 0.1.3. No independently written implementation exists yet.
+- Status: **experimental**. The API, the wire format, and the name may still change. Release 0.1.4 has been tested on hardware between an ESP32-S3, an ESP32-C6, an ESP32-C3, and Linux (Raspberry Pi 4 with an MT7612U adapter), in short tests with one of each. No independently written implementation exists yet.
 - An application on top: [mimuz-link](https://github.com/mimuz/mimuz-link) (low-latency MIDI) can use ta-link instead of ESP-NOW.
 
 ## Versions

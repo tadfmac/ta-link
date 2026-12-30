@@ -11,7 +11,7 @@ ta-link は、近距離の無線のための、遅延の小さい、コネクシ
 今は、フレームを IEEE 802.11 のベンダー固有のアクションフレームに入れて運びます。機器どうしが、アクセスポイントも、接続も、IP も使わずに、直接やり取りします。
 
 - 仕様：[draft-kodama-talink-00](https://tadfmac.github.io/ta-link-spec-draft/)（英語と日本語訳）。原稿は [tadfmac/ta-link-spec-draft](https://github.com/tadfmac/ta-link-spec-draft)。下の節の番号は、この仕様のものです。
-- 状態：**実験的**。API、ワイヤーの形、名前は、まだ変わることがあります。0.1.4 は、ESP32-S3、ESP32-C6、Linux（Raspberry Pi 4 と MT7612U のアダプター）の間で、実機で確かめました（各 1 台、短時間の試験）。ESP32-C3 を最後に確かめたのは 0.1.3 です。別々に書かれた実装はまだありません。
+- 状態：**実験的**。API、ワイヤーの形、名前は、まだ変わることがあります。0.1.4 は、ESP32-S3、ESP32-C6、ESP32-C3、Linux（Raspberry Pi 4 と MT7612U のアダプター）の間で、実機で確かめました（各 1 台、短時間の試験）。別々に書かれた実装はまだありません。
 - 上で動くアプリケーション：[mimuz-link](https://github.com/mimuz/mimuz-link)（遅延の小さい MIDI）は、ESP-NOW の代わりに ta-link を使えます。
 
 ## 版

@@ -35,7 +35,7 @@
 #define MAX_BODY 1400
 #define RT_MAX 13            /* Maximum radiotap length on transmit */
 
-/* Category, OI, and Protocol Number (spec 4.4). The OI is provisional */
+/* Category, OI, and Protocol Number (spec 4.4). */
 static const uint8_t TL_ACT[ACT] = {127, TL_OI_0, TL_OI_1, TL_OI_2, TL_PROTOCOL};
 #define ACT_ID32 ((127u << 24) | ((uint32_t)TL_OI_0 << 16) | ((uint32_t)TL_OI_1 << 8) | (uint32_t)TL_OI_2)
 static const uint8_t BCAST[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -244,7 +244,7 @@ static void on_frame(const uint8_t *p, size_t n, uint64_t t)
 }
 
 /* BPF: read the radiotap length, then pass only frames that are Action (0xD0) followed by the category, the OI,
- * and the Protocol Number of ta-link (7F 32 22 E5 01) */
+ * and the Protocol Number of ta-link (7F EA 2D 31 01) */
 static int attach_bpf(int fd)
 {
     struct sock_filter code[] = {

@@ -73,7 +73,7 @@ seq0 = int(time.time()) & 0xFFFF
 for i in range(COUNT):
     seq = (seq0 + i) & 0xFFFF
     hdr = bytes([0xD0, 0x00, 0x00, 0x00]) + DST + ME + ME + b"\x00\x00"
-    tl = bytes.fromhex(os.environ.get("PREFIX", "7f3222e501")) + bytes([0x01, 0x01, 0x01]) + struct.pack("<HH", NET, seq) + bytes([0xA5, 0x00])
+    tl = bytes.fromhex(os.environ.get("PREFIX", "7fea2d3101")) + bytes([0x01, 0x01, 0x01]) + struct.pack("<HH", NET, seq) + bytes([0xA5, 0x00])
     t_send = time.monotonic()
     tx.send(radiotap() + hdr + tl)
     events.append((t_send, "sent", "seq=%d" % seq))

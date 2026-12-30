@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * ta-link (working name): core API of a thin transport over IEEE 802.11 vendor-specific action frames.
- * Implements specification 0.1.10 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
+ * Implements specification 0.1.11 over IEEE 802.11 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
  * Identifiers use the prefix tl_ / TL_.
  *
  * - C99. No operating system dependency. No dynamic memory allocation; table sizes are fixed at build time
@@ -53,20 +53,20 @@ extern "C" {
 /* ---- Versions ---- */
 /* Version of this implementation (+0.0.1 with each release; independent of the specification version and the wire
  * version). TL_SPEC_VERSION is the specification version it implements. */
-#define TL_LIB_VERSION "0.1.3"
+#define TL_LIB_VERSION "0.1.4"
 #define TL_LIB_VERSION_MAJOR 0
 #define TL_LIB_VERSION_MINOR 1
-#define TL_LIB_VERSION_PATCH 2
-#define TL_SPEC_VERSION "0.1.10"
+#define TL_LIB_VERSION_PATCH 4
+#define TL_SPEC_VERSION "0.1.11"
 
 /* ---- Protocol values ---- */
 #define TL_VERSION 0x01 /* wire version 1 (spec 1.4, 4.5). Defined by the spec, independently of the specification
                          * version (TL_SPEC_VERSION). Receivers require an exact match. Not interoperable with the
                          * frame formats of specification 0.1.8 and earlier. */
 /* Over 802.11 (spec 4.4), frames start with Category 127, the OI, and the Protocol Number, written by the HAL. */
-#define TL_OI_0 0x32 /* Organization Identifier 32:22:E5 (provisional) */
-#define TL_OI_1 0x22
-#define TL_OI_2 0xE5
+#define TL_OI_0 0xEA /* Organization Identifier EA:2D:31 (Company ID assigned by the IEEE) */
+#define TL_OI_1 0x2D
+#define TL_OI_2 0x31
 #define TL_PROTOCOL 0x01 /* Protocol Number of ta-link */
 #define TL_HDR_LEN 7
 /* Offsets of the header fields (spec 4.5) */
@@ -216,6 +216,14 @@ typedef struct {
     bool hw_result_late;   /* link-assisted mode: report DELIVERED only on the T-ACK. false (the default) reports
                             * on the link-layer success like ESP-NOW (early result, spec 6.4.3) */
     uint32_t e2e_wait_us;  /* link-assisted mode: E2E_WAIT. 0 means measured per peer (spec 8.3) */
+    /* Values that depend on the PHY rate. 0 selects the values for 802.11 (spec 8, 12); for 802.15.4 see spec 13.7 */
+    uint32_t backstop_us;    /* T_BACKSTOP (0: 30000) */
+    uint32_t e2e_init_us;    /* initial E2E_WAIT = ACK_DELAY + this (0: 4000) */
+    uint32_t e2e_margin_us;  /* lower bound of E2E_WAIT = ACK_DELAY + this (0: 500) */
+    uint32_t e2e_max_us;     /* upper bound of E2E_WAIT (0: 30000) */
+    bool wait_backoff;       /* double E2E_WAIT and T_ack with every further attempt (spec 13.6) */
+    bool tack_from_tx_end;   /* immediate mode: count T_ack from the end of the transmission, which the HAL reports with
+                              * tl_hal_tx_status (ok: transmitted; not ok: not transmitted) (spec 13.6) */
     bool ack_after_recv;   /* send the T-ACK after delivering the data (the default is before; for comparison) */
     bool no_jitter;        /* do not add jitter (0..T_ack/4) to T-ACK waits (spec 8.2; for tests) */
     tl_callbacks_t cb;

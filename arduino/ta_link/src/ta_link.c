@@ -3,7 +3,7 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ta-link (working name) core. Implements specification 0.1.10 (draft-kodama-talink-00):
+ * ta-link (working name) core. Implements specification 0.1.11 over IEEE 802.11 (draft-kodama-talink-00):
  * frame format (4), reception (5), transmission and acknowledgement (6), duplicate detection and epoch (7),
  * timing (8), and channel management (9).
  * C99. No dynamic memory. All state is in static variables in this file (one radio per process).
@@ -236,6 +236,9 @@ static TL_FAST uint32_t node_tack(const node_t *n)
 /* Link-assisted mode: the HAL reports the transmit status, so the core does not retransmit on T_ack. Resending
  * while the frame waits in the driver queue would congest it further. Only a long backstop remains (T_BACKSTOP). */
 #define TL_HW_BACKSTOP_US 30000u
+#define E2E_INIT_US 4000u
+#define E2E_MARGIN_US 500u
+#define E2E_MAX_US 30000u
 
 /* T-ACK wait. Jitter of 0..T_ack/4 keeps senders that failed together from retransmitting together (spec 8.2). */
 static TL_FAST uint32_t wait_us(const node_t *n)
@@ -243,6 +246,20 @@ static TL_FAST uint32_t wait_us(const node_t *n)
     uint32_t t = node_tack(n);
     if (!S.cfg.no_jitter) t += rnd32() % (t / 4 + 1);
     return t;
+}
+
+/* A shared channel recovers from a disturbance only if repeated attempts become rarer. */
+static TL_FAST uint32_t retry_wait(const slot_t *s, uint32_t w)
+{
+    if (!S.cfg.wait_backoff || s->tries < 2) return w;
+    return w << (s->tries > 4 ? 3 : s->tries - 1);
+}
+
+/* Time until an attempt is given up when nothing else is heard. */
+static TL_FAST uint32_t attempt_wait(const slot_t *s, const node_t *n)
+{
+    if ((s->body[TL_OFF_FLAGS] & TL_F_HA) || S.cfg.tack_from_tx_end) return S.cfg.backstop_us;
+    return wait_us(n);
 }
 
 /* The peer can acknowledge again: send the deferred attempts now. */
@@ -486,11 +503,11 @@ static TL_FAST uint32_t ack_delay(void) { return S.cfg.ack_delay_us ? S.cfg.ack_
 static TL_FAST uint32_t e2e_wait(const node_t *n)
 {
     if (S.cfg.e2e_wait_us) return S.cfg.e2e_wait_us;
-    if (!n->e2e_valid) return ack_delay() + 4000u;
-    uint32_t w = n->e2e_srtt8 / 8 + n->e2e_var4 + 500u; /* srtt + 4 * rttvar + margin */
-    uint32_t lo = ack_delay() + 500u;
+    if (!n->e2e_valid) return ack_delay() + S.cfg.e2e_init_us;
+    uint32_t w = n->e2e_srtt8 / 8 + n->e2e_var4 + E2E_MARGIN_US; /* srtt + 4 * rttvar + margin */
+    uint32_t lo = ack_delay() + S.cfg.e2e_margin_us;
     if (w < lo) w = lo;
-    if (w > 30000u) w = 30000u;
+    if (w > S.cfg.e2e_max_us) w = S.cfg.e2e_max_us;
     return w;
 }
 
@@ -539,6 +556,10 @@ tl_err_t tl_init(const tl_config_t *cfg, const tl_hal_t *hal)
     if (!S.cfg.tack_us) S.cfg.tack_us = TACK_DEFAULT_US;
     if (!S.cfg.tack_min_us) S.cfg.tack_min_us = TACK_MIN_DEFAULT_US;
     if (!S.cfg.tack_max_us) S.cfg.tack_max_us = TACK_MAX_DEFAULT_US;
+    if (!S.cfg.backstop_us) S.cfg.backstop_us = TL_HW_BACKSTOP_US;
+    if (!S.cfg.e2e_init_us) S.cfg.e2e_init_us = E2E_INIT_US;
+    if (!S.cfg.e2e_margin_us) S.cfg.e2e_margin_us = E2E_MARGIN_US;
+    if (!S.cfg.e2e_max_us) S.cfg.e2e_max_us = E2E_MAX_US;
     S.hal = hal;
     S.slot_reserve = TL_SLOT_RESERVE < TL_MAX_INFLIGHT ? TL_SLOT_RESERVE : TL_MAX_INFLIGHT - 1;
     hal->get_mac(hal->ctx, S.mac);
@@ -712,7 +733,7 @@ static TL_FAST tl_err_t tl_send_in(const uint8_t *dst, const void *data, size_t 
     }
     s->tries = 1;
     s->deferred = false;
-    s->t_timeout = t + ((s->body[TL_OFF_FLAGS] & TL_F_HA) ? TL_HW_BACKSTOP_US : wait_us(n));
+    s->t_timeout = t + attempt_wait(s, n);
     /* Register the outstanding send before handing the frame to the HAL outside the lock, so that an early
      * T-ACK still matches. */
     s->used = true;
@@ -796,7 +817,7 @@ TL_FAST void tl_timer_fire(void)
             peer_note(n, false, t);
             continue;
         }
-        /* After more than 32 newer sequence numbers, a retransmission would fall outside the receiver's
+        /* After 32 or more newer sequence numbers, a retransmission would fall outside the receiver's
          * duplicate window and could be delivered twice. End the send instead (spec 7). */
         if (s->tries > 0 && (uint16_t)(S.seq - s->seq) > DEDUP_BITS) {
             S.st.tx_win_stop++;
@@ -811,7 +832,7 @@ TL_FAST void tl_timer_fire(void)
         s->deferred = false;
         s->t_last = t;
         if (first) s->t_tx1 = t;
-        s->t_timeout = t + ((s->body[TL_OFF_FLAGS] & TL_F_HA) ? TL_HW_BACKSTOP_US : wait_us(n));
+        s->t_timeout = t + attempt_wait(s, n);
         if (hal_tx(n->mac, s->body, s->len) == 0) {
             if (first) S.st.tx_data++;
             else S.st.tx_retry++;
@@ -1123,11 +1144,26 @@ void tl_set_hw_ack(bool on)
 
 TL_FAST void tl_hal_tx_status(const uint8_t dst[6], const uint8_t *b, size_t len, bool ok)
 {
-    if (!S.inited || len < TL_HDR_LEN || b[TL_OFF_VERSION] != TL_VERSION || b[TL_OFF_TYPE] != TL_T_DATA || !(b[TL_OFF_FLAGS] & TL_F_HA)) return;
+    if (!S.inited || len < TL_HDR_LEN || b[TL_OFF_VERSION] != TL_VERSION || b[TL_OFF_TYPE] != TL_T_DATA) return;
+    bool ha = (b[TL_OFF_FLAGS] & TL_F_HA) != 0;
+    if (!ha && !S.cfg.tack_from_tx_end) return;
     uint16_t seq = get16(b + TL_OFF_SEQ);
     lock();
     uint64_t t = now();
     int ni = node_find(dst);
+    if (!ha) {
+        /* Immediate mode: the T-ACK wait and the round-trip sample start at the end of the transmission */
+        for (int i = 0; ni >= 0 && i < TL_MAX_INFLIGHT; i++) {
+            slot_t *s = &S.slots[i];
+            if (!s->used || s->node != ni || s->seq != seq || s->deferred) continue;
+            s->t_timeout = ok ? t + retry_wait(s, wait_us(&S.nodes[ni])) : t;
+            if (s->tries == 1) s->t_tx1 = t;
+            timer_update();
+            break;
+        }
+        unlock();
+        return;
+    }
     if (ni >= 0) {
         if (ok) {
             S.st.hw_ack_ok++;
@@ -1138,7 +1174,7 @@ TL_FAST void tl_hal_tx_status(const uint8_t dst[6], const uint8_t *b, size_t len
                 if (s->used && s->node == ni && s->seq == seq && !s->deferred && !s->hw_ok) {
                     s->hw_ok = true;
                     s->t_hw = t;
-                    s->t_timeout = t + e2e_wait(&S.nodes[ni]);
+                    s->t_timeout = t + retry_wait(s, e2e_wait(&S.nodes[ni]));
                     if (!S.cfg.hw_result_late && !s->reported) {
                         /* Early result: report on the link-layer success, like ESP-NOW, and count it as delivered */
                         node_t *n = &S.nodes[ni];

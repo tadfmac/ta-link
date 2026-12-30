@@ -8,7 +8,7 @@
 # (NL80211_CMD_FRAME and REGISTER_FRAME). Speaks generic netlink directly, without libnl.
 #
 #   sudo python3 nl80211_probe.py <if> <freq> listen <seconds>
-#       Register for reception of ta-link frames (Action, 7F 32 22 E5 01) and count what is received.
+#       Register for reception of ta-link frames (Action, 7F EA 2D 31 01) and count what is received.
 #       Meanwhile, stay on freq with remain-on-channel (disable with --no-roc).
 #   sudo python3 nl80211_probe.py <if> <freq> ping <dst-mac> <net-hex> <count> <interval-ms>
 #       Send ta-link DATA frames that request an ACK (1 byte, 0x00), and measure the transmit status
@@ -119,11 +119,11 @@ def main():
         dev_attr = attr(A_WDEV, struct.pack("<Q", wdev))
     nl = NL()
     fam = nl.fam
-    for match in (bytes([0x7F, 0x32, 0x22, 0xE5, 0x01]), bytes([0x04, 0x09, 0x32, 0x22, 0xE5, 0x01])):
+    for match in (bytes([0x7F, 0xEA, 0x2D, 0x31, 0x01]), bytes([0x04, 0x09, 0xEA, 0x2D, 0x31, 0x01])):
         e, _ = nl.request(fam, CMD_REGISTER_FRAME, [dev_attr, attr(A_FRAME_TYPE, struct.pack("<H", 0x00D0)), attr(A_FRAME_MATCH, match)])
         print("register frame %s: %s" % (match.hex(), "OK" if e == 0 else "error %d (%s)" % (e, os.strerror(-e))))
     PUB = "--public" in opts
-    PFX = bytes([0x04, 0x09, 0x32, 0x22, 0xE5, 0x01]) if PUB else bytes([0x7F, 0x32, 0x22, 0xE5, 0x01])
+    PFX = bytes([0x04, 0x09, 0xEA, 0x2D, 0x31, 0x01]) if PUB else bytes([0x7F, 0xEA, 0x2D, 0x31, 0x01])
     roc_ms = 1000
     t_roc = 0
 

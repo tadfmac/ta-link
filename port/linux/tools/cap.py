@@ -2,7 +2,7 @@
 # Programmed by Claude Code
 # Copyright 2026 D.F.Mac. @TripArts Music
 # SPDX-License-Identifier: Apache-2.0
-# Count Vendor-Specific Action frames (ta-link OI 32:22:E5 / ESP-NOW OI 18:FE:34)
+# Count Vendor-Specific Action frames (ta-link OI EA:2D:31 / ESP-NOW OI 18:FE:34)
 # seen on a monitor interface.  usage: sudo python3 cap.py wlan1 5
 import socket, struct, sys, time, collections
 

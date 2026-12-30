@@ -58,7 +58,7 @@ and `echo`).
     | 24 Mbps (`--rate 48`) | 300/300 | 0.597 / 1.125 / 4.184 / 4.656 |
     | 54 Mbps (`--rate 108`) | 300/300 | 0.582 / 1.171 / 3.124 / 4.114 |
 
-  - Without `--tack` (T_ack 0.8 ms), at 1 Mbps the round trip was longer than T_ack, causing a needless retransmission every time (338 retries for 300 sends).
+  - Without `--tack` (T_ack was 0.8 ms before release 0.1.4), at 1 Mbps the round trip was longer than T_ack, causing a needless retransmission every time (338 retries for 300 sends).
 - The transmit status (specification Section 3, item 6) is not reported. mt76x2u does not return the result of injected frames, so the core's `hw_ack` cannot be used.
 - Changing the channel runs `iw` (takes a few milliseconds; only for channel moves).
 - ESP32 to Linux: tested (`tl-linux echo` and the test firmware `examples/tl_peer`). Application round trip p50 about 1.5 ms. Linux returns the T-ACK later than an ESP32 does, so on the ESP32 side use T_ack 2 ms or automatic adjustment.

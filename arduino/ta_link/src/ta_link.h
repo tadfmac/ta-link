@@ -205,7 +205,7 @@ typedef struct {
 
 typedef struct {
     uint16_t net_id;       /* own Network ID */
-    uint32_t tack_us;      /* default T_ack (0: 800) */
+    uint32_t tack_us;      /* default T_ack (0: 2000) */
     bool tack_adaptive;    /* adapt T_ack per peer (optional) */
     uint32_t tack_min_us;  /* lower bound when adaptive (0: 500) */
     uint32_t tack_max_us;  /* upper bound when adaptive (0: 5000) */

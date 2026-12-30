@@ -91,6 +91,7 @@ static void setup(bool adaptive, bool follow)
     tl_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.net_id = 0x1234;
+    cfg.tack_us = 800; /* the steps below are written for this value; the default is checked in t_default_tack */
     cfg.tack_adaptive = adaptive;
     cfg.ch_auto_follow = follow;
     cfg.no_jitter = true;
@@ -142,6 +143,20 @@ static void t_bcast(void)
     o.ack = true;
     CHECK(tl_send(NULL, "abc", 3, &o) == TL_ERR_ARG);
     CHECK(lock_depth == 0);
+}
+
+static void t_default_tack(void)
+{
+    printf("Default T_ack\n");
+    tl_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.net_id = 0x1234;
+    cfg.no_jitter = true;
+    tl_init(&cfg, &HAL);
+    tl_peer_add(PEER);
+    tl_send_opt_t o = {true, 0, 0, 1, false};
+    CHECK(tl_send(PEER, "x", 1, &o) == TL_OK);
+    CHECK(t_timer == t_now + 2000);
 }
 
 static void t_ack_ok(void)
@@ -401,6 +416,7 @@ static void t_unresp(void)
     tl_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.net_id = 0x1234;
+    cfg.tack_us = 800; /* the steps below are written for this value; the default is checked in t_default_tack */
     cfg.unresp_after = 3;
     cfg.no_jitter = true;
     cfg.cb.on_result = cb_result;
@@ -454,6 +470,7 @@ static void setup_cfg(bool jitter)
     tl_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.net_id = 0x1234;
+    cfg.tack_us = 800; /* the steps below are written for this value; the default is checked in t_default_tack */
     cfg.no_jitter = !jitter;
     cfg.cb.on_recv = cb_recv;
     cfg.cb.on_result = cb_result;
@@ -873,6 +890,7 @@ static void t_examples(void)
 int main(void)
 {
     t_bcast();
+    t_default_tack();
     t_ack_ok();
     t_retry();
     t_deadline();

@@ -58,7 +58,7 @@ sudo ./build/tl-linux restore wlan1           # managed に戻し、NetworkManag
     | 24 Mbps（`--rate 48`） | 300/300 | 0.597 / 1.125 / 4.184 / 4.656 |
     | 54 Mbps（`--rate 108`） | 300/300 | 0.582 / 1.171 / 3.124 / 4.114 |
 
-  - `--tack` を付けない（T_ack 0.8 ms）と、1 Mbps では往復が T_ack より長く、毎回むだな再送が出た（retry 338 回／300 回）。
+  - `--tack` を付けない（0.1.4 より前の既定の T_ack 0.8 ms）と、1 Mbps では往復が T_ack より長く、毎回むだな再送が出た（retry 338 回／300 回）。
 - 送信の状態（仕様 3 章の 6 番）は出さない。mt76x2u は、注入したフレームの結果を返さない。コアの `hw_ack` は使えない。
 - チャンネルの変更は `iw` を実行する（数 ms かかる。チャンネル移動のときだけ）。
 - ESP32 から Linux への向き：確かめ済み（`tl-linux echo` と、テスト用のファームウェア `examples/tl_peer`）。アプリの往復は p50 約 1.5 ms。Linux が T-ACK を返すまでが ESP32 どうしより遅いので、ESP32 側の T_ack は 2 ms か自動の調整にする。

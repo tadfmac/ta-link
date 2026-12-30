@@ -199,7 +199,7 @@ void loop() {
     } else if (line[0] == 's') {
       printStats();
     } else if (line[0] == 'k') {
-      unsigned us = 800, ad = 0;
+      unsigned us = 2000, ad = 0;
       sscanf(line + 1, "%u %u", &us, &ad);
       Serial.printf("OK tack=%u adaptive=%u r=%d\n", us, ad, (int)tl_set_tack(us, ad != 0));
     } else if (line[0] == 'z') {

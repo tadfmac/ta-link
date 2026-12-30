@@ -25,7 +25,7 @@
 #endif
 #endif
 
-#define TACK_DEFAULT_US 800u
+#define TACK_DEFAULT_US 2000u
 #define TACK_MIN_DEFAULT_US 500u
 #define TACK_MAX_DEFAULT_US 5000u
 #define DEDUP_BITS 32

@@ -7,24 +7,24 @@ ta-link is a low-latency, connectionless transport for short-range radio links. 
 - a portable C99 core;
 - a HAL for ESP32 (ESP-IDF and Arduino);
 - a HAL for Linux with USB Wi-Fi adapters;
-- a HAL for IEEE 802.15.4 on ESP32-C6 and EFR32MG24.
+- a HAL for IEEE 802.15.4 frames on ESP32-C6 and EFR32MG24 (250 kbit/s), and on nRF52840 and EFR32MG24 (2 Mbit/s).
 
-The frames are carried in IEEE 802.11 vendor-specific Action frames or, more slowly, in IEEE 802.15.4 frames. Devices talk directly, without an access point, a connection, or an IP stack.
+The frames are carried in IEEE 802.11 vendor-specific Action frames or in IEEE 802.15.4 frames. Devices talk directly, without an access point, a connection, or an IP stack.
 
 - Specification: [draft-kodama-talink-00](https://tadfmac.github.io/ta-link-spec-draft/) (English, with a Japanese translation), source in [tadfmac/ta-link-spec-draft](https://github.com/tadfmac/ta-link-spec-draft). Section numbers below refer to it.
-- Status: **experimental**. The API, the wire format, and the name may still change. Over 802.11, release 0.1.4 has been tested on hardware between an ESP32-S3, an ESP32-C6, an ESP32-C3, and Linux (Raspberry Pi 4 with an MT7612U adapter), in short tests with one of each; release 0.1.5 does not change that part. Over 802.15.4, release 0.1.5 has been tested between an ESP32-C6 and an EFR32MG24. No independently written implementation exists yet.
+- Status: **experimental**. The API, the wire format, and the name may still change. Over 802.11, release 0.1.4 has been tested on hardware between an ESP32-S3, an ESP32-C6, an ESP32-C3, and Linux (Raspberry Pi 4 with an MT7612U adapter), in short tests with one of each; releases 0.1.5 and 0.1.6 do not change that part. Over 802.15.4, release 0.1.5 has been tested between an ESP32-C6 and an EFR32MG24. At 2 Mbit/s, release 0.1.6 has been tested between two nRF52840 and an EFR32MG24 on one desk. No independently written implementation exists yet.
 - An application on top: [mimuz-link](https://github.com/mimuz/mimuz-link) (low-latency MIDI) can use ta-link instead of ESP-NOW.
 
 ## Versions
 
 | Implementation | Specification | Wire version (`TL_VERSION`) |
 |---|---|---|
-| 0.1.4, 0.1.5 | 0.1.11 (0.1.4: over IEEE 802.11 only) | 1 (with the Company ID EA:2D:31) |
+| 0.1.4 to 0.1.6 | 0.1.6: 0.1.12; 0.1.5: 0.1.11; 0.1.4: 0.1.11 over IEEE 802.11 only | 1 (with the Company ID EA:2D:31) |
 | 0.1.2, 0.1.3 | 0.1.10 | 1 (with the Protocol Number) |
 | 0.1.1 | 0.1.8 | 1 (without it) |
 | 0.1.0 | 0.1.6 | 4 |
 
-Releases in different rows use different frame formats and do not interoperate: update all devices together. In link-assisted mode a sender may report DELIVERED for data sent to a device with another release, because the Wi-Fi hardware acknowledges the frame although ta-link discards it. Release 0.1.5 adds IEEE 802.15.4 ([port/ieee802154](port/ieee802154/README.md)) and changes nothing over 802.11. Release 0.1.4 uses a default T_ack of 2 ms in immediate mode (0.8 ms before), which avoids most needless retransmissions. It also replaces the provisional identifier 32:22:E5 with the Company ID EA:2D:31 assigned by the IEEE. Release 0.1.3 adds the ESP32-C3 to the tested chips and changes nothing else. From 0.1.2, frames carry a Protocol Number after the identifier (specification, Section 4.4). The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8). It stayed 1 when the Protocol Number was added, so the wire version alone does not tell 0.1.1 from 0.1.2.
+Releases in different rows use different frame formats and do not interoperate: update all devices together. In link-assisted mode a sender may report DELIVERED for data sent to a device with another release, because the Wi-Fi hardware acknowledges the frame although ta-link discards it. Release 0.1.6 adds 2 Mbit/s on nRF52840 and EFR32MG24, and changes nothing over 802.11 and over 802.15.4 at 250 kbit/s. Release 0.1.5 adds IEEE 802.15.4 ([port/ieee802154](port/ieee802154/README.md)) and changes nothing over 802.11. Release 0.1.4 uses a default T_ack of 2 ms in immediate mode (0.8 ms before), which avoids most needless retransmissions. It also replaces the provisional identifier 32:22:E5 with the Company ID EA:2D:31 assigned by the IEEE. Release 0.1.3 adds the ESP32-C3 to the tested chips and changes nothing else. From 0.1.2, frames carry a Protocol Number after the identifier (specification, Section 4.4). The wire version was numbered again from 1 while the specification is an early draft (specification, Change Log 0.1.8). It stayed 1 when the Protocol Number was added, so the wire version alone does not tell 0.1.1 from 0.1.2.
 
 Releases 0.1.0 and 0.1.1 also contained an optional authenticated encryption (SEC), which specification 0.1.10 and this implementation no longer have. Do not use it from the older releases. ta-link does not protect data: an upper layer that needs protection has to provide it.
 
@@ -34,10 +34,10 @@ The three numbers are independent.
 - The specification version changes when its text changes. A text-only change of the specification does not require a new implementation release.
 - The wire version is the value in each frame. Receivers accept only an exact match, so devices with different wire versions do not interoperate.
 
-The core, the HALs, and the Arduino library share one version and one tag (`v0.1.5`). The code defines all three numbers:
+The core, the HALs, and the Arduino library share one version and one tag (`v0.1.6`). The code defines all three numbers:
 
-- `TL_LIB_VERSION` ("0.1.5");
-- `TL_SPEC_VERSION` ("0.1.11");
+- `TL_LIB_VERSION` ("0.1.6");
+- `TL_SPEC_VERSION` ("0.1.12");
 - `TL_VERSION` (0x01).
 
 `tl-linux` prints them in its usage text. The examples print them for the `m` command.
@@ -52,10 +52,10 @@ The core, the HALs, and the Arduino library share one version and one tag (`v0.1
 | `core/test/` | Unit tests on a PC with a fake HAL (`make`) |
 | `port/esp32/ta_link/` | ESP-IDF component (core + ESP32 HAL) |
 | `port/linux/` | Linux HAL (USB Wi-Fi adapters in mac80211 monitor mode with injection) and the tool `tl-linux`. See [port/linux/README.md](port/linux/README.md) |
-| `port/ieee802154/` | HAL for IEEE 802.15.4 on ESP32-C6 and EFR32MG24, with its own unit tests. See [port/ieee802154/README.md](port/ieee802154/README.md) |
+| `port/ieee802154/` | HAL for IEEE 802.15.4 frames at 250 kbit/s (ESP32-C6, EFR32MG24) and 2 Mbit/s (nRF52840, EFR32MG24), with its own unit tests. See [port/ieee802154/README.md](port/ieee802154/README.md) |
 | `arduino/` | Arduino library made from the core and the HALs for ESP32 and IEEE 802.15.4 (`sync.sh` copies the files into `ta_link/src`) |
 | `examples/tl_peer/` | Arduino sketch for an ESP32: ping, echo, and statistics, controlled from the serial console. Used to test against `tl-linux` |
-| `examples/tl_peer_154/` | The same kind of sketch over IEEE 802.15.4, for ESP32-C6 and XIAO MG24 |
+| `examples/tl_peer_154/` | The same kind of sketch for IEEE 802.15.4 frames, for ESP32-C6, XIAO MG24, and XIAO nRF52840 |
 
 ## Getting started
 
@@ -188,7 +188,7 @@ This is a limitation of the ESP32 implementation, not of the protocol. The recei
 
 ## Not done yet
 
-- **Waiting after a restart (Section 7):** after a start, a device must not send until T_BACKSTOP (30 ms) has passed since the last frame of the previous start. The core does not enforce this. An ESP32 meets it anyway, because rebooting takes hundreds of milliseconds. If `tl_init` is run again without rebooting, wait 30 ms. Over 802.15.4, T_BACKSTOP is 60 ms.
+- **Waiting after a restart (Section 7):** after a start, a device must not send until T_BACKSTOP (30 ms) has passed since the last frame of the previous start. The core does not enforce this. An ESP32 meets it anyway, because rebooting takes hundreds of milliseconds. If `tl_init` is run again without rebooting, wait 30 ms. T_BACKSTOP is 60 ms over 802.15.4, and 20 ms at 2 Mbit/s.
 - Different PHY rates per peer.
 - Letting the radio sleep.
 - IEEE 802.15.4 on Linux.

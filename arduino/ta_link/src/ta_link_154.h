@@ -3,8 +3,10 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ta-link over IEEE 802.15.4, 2.4 GHz O-QPSK, 250 kbit/s (spec 0.1.11, Section 13).
- * For ESP32-C6 (esp_ieee802154) and EFR32MG24 (RAIL). Uses published APIs only.
+ * ta-link in IEEE 802.15.4 frames (spec 0.1.12). A build uses one of two PHYs, which do not hear each other:
+ *   - 2.4 GHz O-QPSK, 250 kbit/s (Section 13): ESP32-C6 (esp_ieee802154) and EFR32MG24 (RAIL);
+ *   - GMSK, 2 Mbit/s (Section 14), when TL_154_2M is defined for all files: nRF52840 (always) and EFR32MG24.
+ * Uses published APIs only.
  *
  * Usage: fill in a tl_config_t, call tl_154_start(), then use the API in ta_link.h (tl_send etc.).
  *
@@ -22,21 +24,29 @@
 
 #include "ta_link.h"
 
+#if defined(NRF52840_XXAA) && !defined(TL_154_2M)
+#define TL_154_2M 1 /* this HAL has no 250 kbit/s for the nRF52840 */
+#endif
+#if defined(ESP_PLATFORM) && defined(TL_154_2M)
+#error "TL_154_2M: the radio of the ESP32 has no 2 Mbit/s mode"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct {
-    uint8_t channel;       /* 11..26 */
+    uint8_t channel;       /* 11..26. With TL_154_2M: 58, 60, ... 72 (2410, 2420, ... 2480 MHz) */
     int16_t tx_power_ddbm; /* output power in 0.1 dBm. 0 selects the default: 0 dBm on ESP32-C6, -2 dBm on EFR32MG24.
-                            * The limits of the local regulations and of the module's certification are the
+                            * nRF52840: only 0. The limits of the local regulations and of the module's certification are the
                             * responsibility of the application */
     int8_t cca_dbm;        /* the channel is busy from this level (0: -75) */
     const uint8_t *mac;    /* own 48-bit link address. NULL takes the address assigned to the chip */
 } tl_154_opt_t;
 
 /* Starts the radio and the core. Zero values of cfg that depend on the PHY (T_ack, ACK_DELAY, E2E_WAIT, T_BACKSTOP) are
- * replaced with those of spec 13.7, and wait_backoff and tack_from_tx_end are set (spec 13.6).
+ * replaced with those of spec 13.7 or 14.5, and wait_backoff and tack_from_tx_end are set (spec 13.6). With TL_154_2M there
+ * is no L-ACK, so hw_ack is cleared (immediate mode); do not set it later with tl_set_hw_ack.
  * TL_ERR_ARG: wrong option. TL_ERR_STATE: started before, or the radio did not start (see tl_154_error). */
 tl_err_t tl_154_start(const tl_154_opt_t *opt, const tl_config_t *cfg);
 

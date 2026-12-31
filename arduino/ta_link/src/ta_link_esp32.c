@@ -3,7 +3,7 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ESP32 HAL for ta-link (working name) (spec 0.1.11, wire version 1; frame format in section 4 of draft-kodama-talink-00).
+ * ESP32 HAL for ta-link (working name) (spec 0.1.12, wire version 1; frame format in section 4 of draft-kodama-talink-00).
  *
  * Send: as an 802.11 action frame (vendor-specific, category 127) with esp_wifi_80211_tx.
  *   Address 1 is the destination (FF..FF if group addressed), Address 2 is our own address, Address 3 is our own

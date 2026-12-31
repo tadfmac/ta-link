@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * ta-link (working name): core API of a thin transport over IEEE 802.11 vendor-specific action frames.
- * Implements specification 0.1.11 over IEEE 802.11 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
+ * Implements specification 0.1.12 over IEEE 802.11 (wire version 1), draft-kodama-talink-00, https://tadfmac.github.io/ta-link-spec-draft/.
  * Identifiers use the prefix tl_ / TL_.
  *
  * - C99. No operating system dependency. No dynamic memory allocation; table sizes are fixed at build time
@@ -53,11 +53,11 @@ extern "C" {
 /* ---- Versions ---- */
 /* Version of this implementation (+0.0.1 with each release; independent of the specification version and the wire
  * version). TL_SPEC_VERSION is the specification version it implements. */
-#define TL_LIB_VERSION "0.1.5"
+#define TL_LIB_VERSION "0.1.6"
 #define TL_LIB_VERSION_MAJOR 0
 #define TL_LIB_VERSION_MINOR 1
-#define TL_LIB_VERSION_PATCH 4
-#define TL_SPEC_VERSION "0.1.11"
+#define TL_LIB_VERSION_PATCH 6
+#define TL_SPEC_VERSION "0.1.12"
 
 /* ---- Protocol values ---- */
 #define TL_VERSION 0x01 /* wire version 1 (spec 1.4, 4.5). Defined by the spec, independently of the specification

@@ -3,7 +3,7 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * ta-link (working name) core. Implements specification 0.1.11 over IEEE 802.11 (draft-kodama-talink-00):
+ * ta-link (working name) core. Implements specification 0.1.12 over IEEE 802.11 (draft-kodama-talink-00):
  * frame format (4), reception (5), transmission and acknowledgement (6), duplicate detection and epoch (7),
  * timing (8), and channel management (9).
  * C99. No dynamic memory. All state is in static variables in this file (one radio per process).

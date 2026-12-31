@@ -12,11 +12,19 @@ B = build
 
 all: test
 
-test: $(B)/test_154
+test: $(B)/test_154 $(B)/test_2m_codec $(B)/test_2m_access
 	./$(B)/test_154
+	./$(B)/test_2m_codec
+	./$(B)/test_2m_access
 
 $(B)/test_154: ../../../core/src/ta_link.c ../src/ta_link_154.c test_154.c ../src/ta_link_154_port.h | $(B)
 	$(CC) $(CFLAGS) $(filter %.c,$^) -o $@
+
+$(B)/test_2m_codec: test_2m_codec.c ../src/ta_link_2m_codec.h | $(B)
+	$(CC) $(CFLAGS) $< -o $@
+
+$(B)/test_2m_access: ../../../core/src/ta_link.c ../src/ta_link_154.c test_2m_access.c ../src/ta_link_154_port.h ../src/ta_link_2m_codec.h | $(B)
+	$(CC) $(CFLAGS) -DTL_154_2M $(filter %.c,$^) -o $@
 
 $(B):
 	mkdir -p $(B)

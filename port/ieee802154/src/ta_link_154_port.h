@@ -17,16 +17,24 @@
 #if defined(CONFIG_IDF_TARGET_ESP32C6)
 #define TL_154_ESP32 1
 #endif
+#elif defined(TL_154_2M) && defined(NRF52840_XXAA)
+#define TL_154_NRF52_2M 1
 #elif defined(ARDUINO_ARCH_SILABS) || defined(TL_154_USE_EFR32)
+#if defined(TL_154_2M)
+#define TL_154_EFR32_2M 1
+#else
 #define TL_154_EFR32 1
 #endif
-#if defined(TL_154_ESP32) || defined(TL_154_EFR32) || defined(TL_154_FAKE)
+#endif
+#if defined(TL_154_ESP32) || defined(TL_154_EFR32) || defined(TL_154_EFR32_2M) || defined(TL_154_NRF52_2M) || defined(TL_154_FAKE)
 #define TL_154_BUILD 1
 #endif
 
 #if defined(TL_154_ESP32) && !defined(TL_NO_IRAM)
 #include "esp_attr.h"
 #define TL_154_ISR IRAM_ATTR
+#elif defined(TL_FAST)
+#define TL_154_ISR TL_FAST
 #else
 #define TL_154_ISR
 #endif
@@ -48,7 +56,12 @@ uint64_t tl_154_p_now(void); /* microseconds */
 uint32_t tl_154_p_rand(void);
 /* Checks the channel once and transmits the frame if it is clear. f[0]: length of the PSDU with the FCS; then the PSDU
  * without the FCS. f stays valid until tl_154_isr_tx is called. lack: an L-ACK is expected. false: refused */
+#if defined(TL_154_2M)
+/* now: an answer to a frame just received; transmitted without a check of the channel. There are no L-ACKs */
+bool tl_154_p_tx(const uint8_t *f, bool now);
+#else
 bool tl_154_p_tx(const uint8_t *f, bool lack);
+#endif
 bool tl_154_p_channel(uint8_t ch); /* changes the channel and receives */
 void tl_154_p_lock(void);          /* recursive */
 void tl_154_p_unlock(void);
@@ -57,7 +70,7 @@ void tl_154_p_exit(void);
 void tl_154_p_wake(void); /* makes the task call tl_154_poll soon (called from tasks) */
 
 /* ---- Provided by the common part ---- */
-/* Checks the options and fills in the values of spec 13.7. Call before the radio starts */
+/* Checks the options and fills in the values of spec 13.7 or 14.5. Call before the radio starts */
 tl_err_t tl_154_prepare(const tl_154_opt_t *opt, tl_config_t *cfg);
 /* Sets the own link address and writes its extended form in the order of transmission (spec 13.2) */
 void tl_154_set_mac(const uint8_t mac[6], uint8_t ext[8]);

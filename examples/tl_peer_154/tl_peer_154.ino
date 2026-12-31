@@ -3,15 +3,17 @@
  * Copyright 2026 D.F.Mac. @TripArts Music
  * SPDX-License-Identifier: Apache-2.0
  *
- * tl_peer_154: ping, echo, and statistics for ta-link over IEEE 802.15.4, on ESP32-C6 and XIAO MG24.
- * Channel 20, Network ID 0x4D4C, link-assisted mode.
+ * tl_peer_154: ping, echo, and statistics for ta-link in IEEE 802.15.4 frames. Network ID 0x4D4C.
+ *   250 kbit/s: ESP32-C6 and XIAO MG24, channel 20, link-assisted mode
+ *   2 Mbit/s:   XIAO nRF52840 and XIAO MG24 (with TL_154_2M), channel 62 (2430 MHz), immediate mode
+ * Devices with different rates do not hear each other.
  *
  * Serial commands (115200, one per line):
  *   m                          Show the own MAC address, the channel, the output power, and the versions
  *   t <mac>                    Set the peer
  *   p <count> <ivl-ms> <len>   Send acknowledged DATA ('P') to the peer; measure the time to the result and to the reply ('E').
  *                              Both devices need the other's address only if both send pings
- *   a <0|1>                    Immediate mode / link-assisted mode
+ *   a <0|1>                    Immediate mode / link-assisted mode (250 kbit/s only)
  *   g <count> <ivl-ms>         Send group addressed DATA ('G')
  *   v <channel>                Announce a channel move and follow it
  *   x <percent>                Discard this share of the received frames (test)
@@ -22,12 +24,23 @@
  *   arduino-cli compile --libraries arduino --fqbn esp32:esp32:XIAO_ESP32C6 examples/tl_peer_154
  *   arduino-cli compile --libraries arduino --fqbn SiliconLabs:silabs:xiao_mg24:protocol_stack=ble_silabs \
  *     --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=sl_bt_rtos_init" examples/tl_peer_154
+ *   For 2 Mbit/s on the XIAO MG24, add
+ *     --build-property "compiler.c.extra_flags=-DTL_154_2M" --build-property "compiler.cpp.extra_flags=-DTL_154_2M"
+ *   arduino-cli compile --libraries arduino --fqbn Seeeduino:nrf52:xiaonRF52840 examples/tl_peer_154
  */
+#if defined(NRF52840_XXAA)
+#include <Adafruit_TinyUSB.h> /* the Seeed nRF52 core needs it for Serial */
+#endif
 #include "ta_link.h"
 #include "ta_link_154.h"
 
 static const int NMAX = 1000;
 static const int LEN_MAX = 92; /* without a timestamp (tl_get_limits gives the limit with one, 88) */
+#if defined(TL_154_2M)
+static const int CHANNEL = 62;
+#else
+static const int CHANNEL = 20;
+#endif
 static uint8_t peer[6];
 static bool hasPeer, started;
 static uint64_t tSend[NMAX];
@@ -174,10 +187,10 @@ void setup() {
   digitalWrite(PB4, LOW);
 #endif
   tl_154_opt_t o = {};
-  o.channel = 20;
+  o.channel = CHANNEL;
   tl_config_t c = {};
   c.net_id = 0x4D4C;
-  c.hw_ack = true;
+  c.hw_ack = true; /* 2 Mbit/s: cleared by tl_154_start */
   c.ch_auto_follow = true;
   c.cb.on_result = on_result;
   c.cb.on_recv = on_recv;
@@ -201,7 +214,9 @@ static void command(char *s) {
       break;
     }
     case 'p': doPing(v[0], v[1], v[2]); break;
+#if !defined(TL_154_2M)
     case 'a': tl_set_hw_ack(v[0] != 0); break;
+#endif
     case 'g':
       for (int i = 0; i < v[0] && i < NMAX; i++) {
         uint8_t b[20];
